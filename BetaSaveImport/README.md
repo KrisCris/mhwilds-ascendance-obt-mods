@@ -22,21 +22,24 @@ optional REFramework plugin for the folder picker and automatic backups.
 
 ## Use
 
-Start the beta, stay at the title menu, open the REFramework menu and then
-**Base Save Import (beta)**:
+Start the beta and stay at the title screen. Open the REFramework menu, then
+**Base Save Import (beta)** > **Open the import window**. The window walks through four steps:
 
-1. **Select save folder...** opens a folder picker at the base game's save folder. Confirm it;
-   the mod checks that both files are there.
-2. **Load hunters from this save** backs up the beta's saves to
+1. **Find your save.** **Choose folder...** opens a folder picker at the base game's save folder
+   (or press **Use the usual Steam folder**). The mod checks that both files are there.
+2. **Back up and load.** **Back up and load hunters** backs up the beta's saves to
    `reframework\data\beta_save_backup\auto_<date>_<time>`, imports the base game's settings and
    reads its hunters.
-3. Tick the hunters to import. Base slot N replaces the beta hunter in slot N, which must
-   already exist: the imported hunter keeps that beta hunter's online IDs. Optionally give
-   the hunter and Palico new names. **Cancel** puts the backup back.
-4. When it says SUCCESS, quit and restart the beta.
+3. **Choose hunters.** Tick the hunters to import. Base slot N replaces the beta hunter in
+   slot N, which must already exist: the imported hunter keeps that beta hunter's online IDs.
+   Optionally give the hunter and Palico new names. **Cancel and restore my beta saves** puts
+   the backup back.
+4. **Import.** When it says the import finished, quit and restart the beta.
 
-A progress bar shows each step. The game can stop responding for a few seconds while it writes
-a slot; let it finish.
+A progress bar shows what the mod is doing. Right after the hunters load, the game can stop
+responding for up to two minutes while it switches back to the beta's saves; leave it running.
+The window warns about this before it happens, and stays visible during the import even with
+the REFramework menu closed.
 
 ## What changes on import
 
@@ -54,19 +57,14 @@ a slot; let it finish.
   the beta can't draw is reset. Box gear, decorations, items and Palico gear are checked
   against the beta's data and models; anything unknown is logged and kept.
 
-The **Log** section in the menu lists every change.
+**Details and log** at the bottom of the window lists every change. The log leaves out online
+IDs and the Steam account number in folder paths, so you can share it (**Copy the log**).
 
 ## Content guard
 
 Keep the mod installed. After every save load it repairs base-game references the beta can't
 build: weapon charms, and Seikret outfits whose models the beta lacks (these crash the beta at
 the title screen). The game saves the fixes on its own a few seconds after starting.
-
-## A hunter imported with an earlier version
-
-**Clean up a hunter imported with an earlier version** in the same menu applies the import's
-clean-up to a beta slot as it is now and saves it, after a backup. Your block list is kept
-there, because it can't tell base-game blocks from players you blocked in the beta.
 
 ## Restoring a backup
 

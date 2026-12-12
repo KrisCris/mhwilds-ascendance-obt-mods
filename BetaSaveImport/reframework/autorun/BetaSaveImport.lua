@@ -13,18 +13,19 @@
 --     files are read straight from disk. Writing goes back through the normal Steam path, and the
 --     game stamps the beta verification fields itself when it writes.
 --
--- Usage (REFramework menu -> "Base Save Import (beta)", at the beta's title menu):
---   1. "Select save folder..." opens a Windows folder picker at the base game's save folder
---      (Steam\userdata\<id>\2246340\remote\win64_save). Confirm it; the mod checks that
+-- Usage: at the beta's title screen, open the REFramework menu, then "Base Save Import (beta)" ->
+-- "Open the import window". The window walks through four steps:
+--   1. Find your save: "Choose folder..." opens a Windows folder picker at the base game's save
+--      folder (Steam\userdata\<id>\2246340\remote\win64_save). The mod checks that
 --      data00-1.bin (settings) and data001Slot.bin (hunters) are there and copies them to
 --      reframework/data/save_import/. The base game's folder is only read.
---   2. "Load hunters from this save" backs up the beta's saves to
+--   2. Back up and load: backs up the beta's saves to
 --      reframework/data/beta_save_backup/auto_<date>_<time>/, imports the base game's settings,
 --      and reads its hunters. The import then waits for you.
---   3. Tick the hunters to import (base slot N goes into beta slot N, which must already hold a
---      beta hunter: its online IDs are kept), optionally give them new names, and press Import.
---      Beta slots you don't tick keep their hunters. Cancel restores the backup.
---   4. When it reports success, quit and restart the beta.
+--   3. Choose hunters: tick the hunters to import (base slot N goes into beta slot N, which must
+--      already hold a beta hunter: its online IDs are kept), optionally give them new names, and
+--      press Import. Beta slots you don't tick keep their hunters. Cancel restores the backup.
+--   4. Import: when it reports success, quit and restart the beta.
 --   Steps 1 and 2 use the BetaSaveImportHelper plugin (reframework/plugins). Without it, copy the
 --   two files into reframework/data/save_import/ yourself and back up the beta's saves first.
 --   Keep this mod installed afterwards: its content guard (below) repairs base-game references the
@@ -34,11 +35,14 @@
 -- servers, and the system save stores your account's server UserId. The import keeps the beta's
 -- own values: each imported hunter gets the IDs of the beta hunter that was in that slot, so the
 -- beta's servers see the same hunter with new progress and never receive the base game's IDs.
+-- The IDs themselves stay out of the log (people share it); the beta's values before the import
+-- are kept in reframework/data/save_import/beta_ids_before_import.txt.
 --
 -- Choosing hunters: the converter (cFlow_LoadAndSplitUserCharSlot) saves the settings, loads the
 -- old hunters file, then writes the three slots with app.cWriteUserCharSlotsUpdater. The mod lets it
 -- check beta slot 1 right away (that also switches the save service back to the beta's own saves;
--- left idle on the import folder, that switch stalls the game for two minutes), then holds
+-- the game can stop responding for up to two minutes during that switch, so it happens before you
+-- choose rather than after; the log records how long it took), then holds
 -- the updater before its first write until you choose, then moves every slot you didn't tick
 -- from "RequestWrite" straight to "DoneWrite", the path the game uses for slots it must not
 -- overwrite.
@@ -83,6 +87,19 @@ local function L(fmt, ...)
     state.log[#state.log + 1] = s
     if #state.log > 40 then table.remove(state.log, 1) end
     log.info("[BetaSaveImport] " .. s)
+end
+
+-- the status shown in the window; tone (info / ok / warn / error) and title colour and head it
+local function set_status(text, tone, title)
+    state.status, state.tone, state.tone_title, state.tone_text = text, tone or "info", title, text
+end
+
+-- frames drawn so far (tells a game that stopped responding from one that was only waiting)
+local frames = 0
+
+-- a folder path with the Steam account number hidden, for the log and the window
+local function shown_path(p)
+    return (tostring(p):gsub("([Uu][Ss][Ee][Rr][Dd][Aa][Tt][Aa][\\/])%d+([\\/])", "%1***%2"))
 end
 
 local SST = nil
@@ -183,7 +200,7 @@ local function take_source(r)
     source.message = r.message
     if source.ok then
         remember_folder(source.folder)
-        L("base save found in %s", tostring(source.folder))
+        L("base save found in %s", shown_path(source.folder))
     else
         L("base save folder not usable: %s", tostring(r.message))
     end
@@ -199,7 +216,10 @@ do
     local cfg = load_json(CONFIG)
     if cfg and type(cfg.folder) == "string" then source.folder = cfg.folder end
 end
-re.on_frame(function() helper_poll() end)
+re.on_frame(function()
+    frames = frames + 1
+    helper_poll()
+end)
 
 ---------------------------------------------------------------------------------------------
 -- Online identity carry-over
@@ -302,7 +322,9 @@ local function snapshot_ids()
         local s = snap.slots[i]
         lines[#lines + 1] = string.format("slot %d active=%d HunterId=%s ShortId=%s", i, s.active, show(s.hid), show(s.hsid))
     end
-    for _, l in ipairs(lines) do L("%s", l) end
+    local hunters = 0
+    for i = 0, 2 do if snap.slots[i].active ~= 0 then hunters = hunters + 1 end end
+    L("noted the beta's online IDs (account and %d hunters) in save_import/beta_ids_before_import.txt", hunters)
     local f = io.open(IMPORT_DIR_REL .. "beta_ids_before_import.txt", "w")
     if f then f:write(table.concat(lines, "\n"), "\n"); f:close() end
 end
@@ -317,7 +339,7 @@ local function apply_system_ids()
     sc:write_qword(o.uid, s.uid_lo)
     sc:write_qword(o.uid + 8, s.uid_hi)
     ids.applied.system = true
-    L("ID carry-over: system UserId %s -> %s", before, guid_str(s.uid_lo, s.uid_hi))
+    L("ID carry-over: settings %s the beta's account ID", before == guid_str(s.uid_lo, s.uid_hi) and "already had" or "now keep")
 end
 
 local function apply_slot_ids(slot)
@@ -332,9 +354,9 @@ local function apply_slot_ids(slot)
     local c2 = set_str(us, o.hsid, want.hsid)
     ids.applied[slot] = true
     if c1 or c2 then
-        L("ID carry-over: slot %d HunterId %s -> %s, ShortId %s -> %s", slot, show(b1), show(want.hid), show(b2), show(want.hsid))
+        L("ID carry-over: slot %d now keeps the beta hunter's online IDs", slot + 1)
     else
-        L("ID carry-over: slot %d already has the beta's IDs (%s)", slot, show(want.hsid))
+        L("ID carry-over: slot %d already had the beta hunter's online IDs", slot + 1)
     end
 end
 
@@ -747,10 +769,8 @@ local function scrub_slot(us, slot, own_name)
     return n + rk + members
 end
 
--- keep_blocks: leave the block list alone (a later clean-up can't tell base-game blocks from
--- players blocked in the beta, and removing a block is worse than keeping an old one)
-local function scrub_system(sc, keep_blocks)
-    local n = keep_blocks and 0 or reset_record("block list", sc:get_field("_BlockUserList"))
+local function scrub_system(sc)
+    local n = reset_record("block list", sc:get_field("_BlockUserList"))
     local sdr = sc:get_field("ServerDeleteRequest")
     if sdr then
         local pending = 0
@@ -846,12 +866,18 @@ local function install_hooks()
                 if state.pick[i] then picked_one = true end
             end
             state.stage = "choose"
-            state.status = "Choose the hunters to import (below)"
+            set_status("Choose the hunters to import.")
+            state.wait = { from = os.clock(), frames = frames }
             L("base game hunters loaded; waiting for your choice")
         end
         local u = sdk.to_managed_object(args[2])
         local phase = u and u:get_field("_Phase") or 0
         state.upd_phase, state.upd_slot = phase, u and u:get_field("_SlotIndex") or 0
+        if state.wait and phase >= 2 then
+            L("the beta's save slots were ready after %.1f s (%d frames drawn meanwhile)",
+                os.clock() - state.wait.from, frames - state.wait.frames)
+            state.wait = nil
+        end
         if state.stage == "choose" then
             -- Let the first slot's existence check (phases 0-1) run right away: it also switches the
             -- save service back from the import folder to the beta's own saves. Left idle on the
@@ -916,52 +942,51 @@ local function install_hooks()
 end
 
 -- Put the beta's saves back from this import's automatic backup (after a cancel or a failure).
-local function restore_backup(why)
+-- tone: how the finished restore is shown ("warn" after a cancel, "error" after a failure)
+local function restore_backup(why, tone, title)
     if not (helper.alive and state.backup) then
         state.stage = "idle"
-        state.status = why .. " Your beta settings may already be replaced: restore your own backup of the beta's saves, then restart the beta."
+        set_status(why .. " Your beta settings may already be replaced: put your own backup of the beta's saves back, then restart the beta.", "error", title)
         return
     end
     state.stage = "restoring"
-    state.status = why .. " Restoring your beta saves from the backup..."
+    set_status(why .. " Putting your beta saves back from the backup...")
     local sent = helper_send("restore", state.backup, function(r)
         state.stage = "idle"
         if r.status == "ok" then
             L("restored %s beta save files from %s", tostring(r.restored), state.backup)
-            state.status = why .. " Your beta saves were restored from the backup. Quit the beta now (without playing) and start it again."
+            set_status(why .. " Your beta saves were put back from the backup. Quit the beta now (without playing) and start it again.", tone or "error", title)
         else
             L("restore failed: %s", tostring(r.message))
-            state.status = why .. " Restoring the backup FAILED (" .. tostring(r.message) .. "). Quit the beta and copy the files from " ..
-                state.backup .. " back into the beta's save folder."
+            set_status(why .. " Putting the backup back FAILED (" .. tostring(r.message) .. "). Quit the beta and copy the files from " ..
+                state.backup .. " back into the beta's save folder.", "error", title)
         end
     end, 60)
     if not sent then
         state.stage = "idle"
-        state.status = why .. " Couldn't ask the helper to restore. Quit the beta and copy the files from " ..
-            state.backup .. " back into the beta's save folder."
+        set_status(why .. " Couldn't ask the helper plugin to put the backup back. Quit the beta and copy the files from " ..
+            state.backup .. " back into the beta's save folder.", "error", title)
     end
 end
 
 -- Called (from the always-installed endSaveFlow hook below) when any save flow finishes.
-local tidy_done = nil -- set below (the clean-up action is defined after this)
-
 local function on_save_flow_end(r)
-    if tidy_done and tidy_done(r) then return end
     if not state.importing then return end
     state.importing = false
     pcall(redirect_off)
     L("save flow ended, result=%d", r)
     local stage = state.stage
     if stage == "cancelling" then
-        restore_backup("Import cancelled.")
+        restore_backup("Import cancelled.", "warn", "Import cancelled")
         return
     end
     if r ~= 1 or stage ~= "writing" then
         L("import failed (result %d, stage %s)", r, stage)
-        restore_backup("The import FAILED (result " .. tostring(r) .. ", see log).")
+        restore_backup("The import failed (result " .. tostring(r) .. ", see Details and log).", "error", "The import failed")
         return
     end
     state.stage = "idle"
+    state.finished = true
     local missing = {}
     if not ids.applied.system then missing[#missing + 1] = "settings" end
     for i = 0, 2 do
@@ -971,12 +996,13 @@ local function on_save_flow_end(r)
     local renamed = 0
     for _ in pairs(rename.done) do renamed = renamed + 1 end
     if #missing > 0 then
-        state.status = "IMPORTED, BUT the beta's online IDs were not kept for " .. table.concat(missing, ", ") ..
-            " - stay offline and restore the backup in " .. tostring(state.backup)
+        set_status("The hunter was imported, but the beta's online IDs were not kept for " .. table.concat(missing, ", ") ..
+            ". Stay offline, and put back the backup in " .. tostring(state.backup) .. ".", "error", "Imported with a problem")
     elseif rename.on and renamed == 0 then
-        state.status = "IMPORTED, BUT the new names were not applied (see log) - rename in game or import again"
+        set_status("The hunter was imported, but the new names were not applied (see Details and log). Rename in the game, or import again.",
+            "warn", "Imported without the new names")
     else
-        state.status = "SUCCESS - quit and restart the beta now"
+        set_status("Quit the beta and start it again to play the imported hunter.", "ok", "Import finished")
     end
 end
 
@@ -1082,31 +1108,35 @@ local function start_import()
     if state.importing then return end
     if not (file_exists(IMPORT_DIR_REL .. "data00-1.bin") and file_exists(IMPORT_DIR_REL .. "data001Slot.bin")) then
         state.stage = "idle"
-        state.status = "missing files: choose the base game's save folder first"
+        set_status("Choose your save folder first (step 1).", "error", "Can't start yet")
         return
     end
     local sdm = sdk.get_managed_singleton("app.SaveDataManager")
-    if not sdm then state.stage = "idle" state.status = "SaveDataManager not ready" return end
+    if not sdm then
+        state.stage = "idle"
+        set_status("The game isn't ready yet. Wait at the title screen and try again.", "error", "Can't start yet")
+        return
+    end
     if sdm:get_field("_CurFlow") ~= nil or sdm:get_field("_NextFlow") ~= nil then
         state.stage = "idle"
-        state.status = "the game is busy with another save operation; try again in a moment"
+        set_status("The game is saving or loading right now. Try again in a moment.", "warn", "Can't start yet")
         return
     end
     local okS, errS = pcall(snapshot_ids)
     if not okS then
         state.stage = "idle"
-        state.status = "could not read the beta's hunters (" .. tostring(errS) .. "); wait at the title menu and retry"
+        set_status("Couldn't read the beta's hunters (" .. tostring(errS) .. "). Wait at the title screen and try again.", "error", "Can't start yet")
         L("ID snapshot failed: %s", tostring(errS))
         return
     end
     install_hooks()
     state.chosen, state.skipped, state.base, state.pick = {}, {}, {}, {}
-    state.upd_phase, state.upd_slot, state.step_label = 0, 0, nil
+    state.upd_phase, state.upd_slot, state.step_label, state.wait = 0, 0, nil, nil
     clean.slot_done, clean.system_done, clean.log = nil, nil, {}
     rename.done = {}
     state.importing = true
     state.stage = "loading"
-    state.status = "importing your settings and reading your hunters..."
+    set_status("Bringing over your settings and reading your hunters...")
     L("starting LoadAndSplit flow")
 
     state.cb = state.cb or sdk.create_delegate("app.SaveDataManager.SaveDataRequestAppCallback", 1)
@@ -1117,7 +1147,7 @@ local function start_import()
     if not flow or flow:get_type_definition():get_full_name() ~= "app.SaveDataManager.cFlow_LoadAndSplitUserCharSlot" then
         state.importing = false
         state.stage = "idle"
-        state.status = "could not start the converter flow (nothing was changed)"
+        set_status("Couldn't start the game's save converter. Nothing was changed.", "error", "Can't start")
         L("flow not created (%s)", flow and flow:get_type_definition():get_full_name() or "nil")
         return
     end
@@ -1131,28 +1161,35 @@ end
 -- step 2: back up the beta's saves, then start the converter
 local function begin_import()
     if state.importing or state.stage ~= "idle" then return end
+    state.finished = false
+    local function go()
+        local ok, e = pcall(start_import)
+        if not ok then
+            state.stage = "idle"
+            set_status("Couldn't start: " .. tostring(e), "error", "Can't start")
+        end
+    end
     if not helper.alive then
         state.backup = nil
-        pcall(start_import)
+        go()
         return
     end
     state.stage = "backup"
-    state.status = "backing up your beta saves..."
+    set_status("Backing up your beta saves...")
     local sent = helper_send("backup", nil, function(r)
         if r.status ~= "ok" then
             state.stage = "idle"
-            state.status = "backup failed (" .. tostring(r.message) .. "); nothing was changed"
+            set_status("The backup failed (" .. tostring(r.message) .. "). Nothing was changed.", "error", "Backup failed")
             return
         end
         state.backup = r.backup
         L("beta saves backed up: %s files in %s", tostring(r.files), tostring(r.backup))
-        local ok, e = pcall(start_import)
-        if not ok then
-            state.stage = "idle"
-            state.status = "could not start: " .. tostring(e)
-        end
+        go()
     end, 60)
-    if not sent then state.stage = "idle" state.status = "the helper is busy; try again in a moment" end
+    if not sent then
+        state.stage = "idle"
+        set_status("The helper plugin is busy. Try again in a moment.", "warn", "Can't start yet")
+    end
 end
 
 -- a base slot can go into the beta slot with the same number only if that holds a beta hunter
@@ -1162,19 +1199,27 @@ local function importable(i)
     return b and b.active and beta and beta.active ~= 0
 end
 
+local function picked_count()
+    local n = 0
+    for i = 0, 2 do
+        if state.pick[i] and importable(i) then n = n + 1 end
+    end
+    return n
+end
+
 -- step 3
 local function confirm_choice()
     if state.stage ~= "choose" then return end
     local rp = rename_problem()
-    if rp then state.status = "can't import yet: " .. rp return end
+    if rp then set_status("Can't import yet: " .. rp .. ".", "warn") return end
     local n = 0
     state.chosen = {}
     for i = 0, 2 do
         if state.pick[i] and importable(i) then state.chosen[i] = true n = n + 1 end
     end
-    if n == 0 then state.status = "tick at least one hunter, or cancel" return end
+    if n == 0 then set_status("Tick at least one hunter, or press Cancel.", "warn") return end
     state.stage = "writing"
-    state.status = "writing the chosen hunters..."
+    set_status("Writing the chosen hunters...")
     local list = {}
     for i = 0, 2 do if state.chosen[i] then list[#list + 1] = tostring(i + 1) end end
     L("importing base slot(s) %s", table.concat(list, ", "))
@@ -1184,212 +1229,21 @@ local function cancel_choice()
     if state.stage ~= "choose" then return end
     state.chosen = {}
     state.stage = "cancelling"
-    state.status = "cancelling..."
+    set_status("Cancelling...")
     L("import cancelled at the hunter choice")
 end
 
 ---------------------------------------------------------------------------------------------
--- Clean up a hunter imported with an earlier version of this mod
---
--- The same clean-up an import does, applied to a beta slot as it is now, then saved with
--- requestSaveSystemAndUserCharSlots(null): the call the beta itself makes a few seconds after
--- every start. The beta saves are backed up first (with the helper plugin). The work runs on the
--- game thread, at the start of the next behavior update.
----------------------------------------------------------------------------------------------
-local tidy = { pending = nil, active = false, slot = nil }
-
-local function run_tidy(slot)
-    local sdm = sdk.get_managed_singleton("app.SaveDataManager")
-    if not sdm then error("the save manager isn't ready") end
-    if sdm:get_field("_CurFlow") or sdm:get_field("_NextFlow") then error("the game is saving or loading right now; try again in a moment") end
-    local us = sdm:call("getUserSaveData", slot)
-    if not us or us:get_field("Active") == 0 then error("beta slot " .. (slot + 1) .. " holds no hunter") end
-    clean.log = {}
-    local bd = us:get_field("_BasicData")
-    local own = bd and read_str(bd, field_off("app.savedata.cBasicParam", "CharName")) or ""
-    local social = scrub_slot(us, slot, own or "")
-    local charms = fix_charms(us)
-    if charms > 0 then note("slot %d: %d charm references reset to no charm (the beta has no charms)", slot + 1, charms) end
-    local insects = fix_insects(us)
-    if insects > 0 then note("slot %d: %d Kinsect appearance fields set to the beta's default", slot + 1, insects) end
-    local layered = fix_layered(us)
-    local unknown = gear_report(us)
-    local sc = sys_common(sdm)
-    local sys = sc and scrub_system(sc, true) or 0
-    L("clean-up of beta slot %d: %d online/social entries, %d settings entries cleared; %d charm, %d Kinsect, %d layered fixes; %d unknown items kept",
-        slot + 1, social, sys, charms, insects, layered, unknown)
-    tidy.active, tidy.slot = true, slot
-    state.stage = "tidying"
-    state.status = "saving the cleaned hunter..."
-    sdm:call("requestSaveSystemAndUserCharSlots", nil)
-end
-
-local function tidy_tick()
-    local slot = tidy.pending
-    if slot == nil then return end
-    tidy.pending = nil
-    local ok, e = pcall(run_tidy, slot)
-    if not ok then
-        tidy.active = false
-        state.stage = "idle"
-        state.status = "clean-up not done: " .. tostring(e)
-        L("clean-up of beta slot %d not done: %s", slot + 1, tostring(e))
-    end
-end
-if re.on_pre_application_entry then
-    re.on_pre_application_entry("UpdateBehavior", tidy_tick)
-else
-    re.on_frame(tidy_tick)
-end
-
-tidy_done = function(r)
-    if not tidy.active then return false end
-    tidy.active = false
-    state.stage = "idle"
-    local where = state.backup and (" Backup of the beta saves before the clean-up: " .. state.backup) or ""
-    if r == 1 then
-        L("clean-up of beta slot %d saved", tidy.slot + 1)
-        state.status = string.format("Cleaned beta slot %d and saved it.%s", tidy.slot + 1, where)
-    else
-        L("saving the cleaned beta slot %d FAILED (result %d)", tidy.slot + 1, r)
-        state.status = string.format("Saving the cleaned hunter FAILED (result %d, see log). Quit the beta without playing.%s", r, where)
-    end
-    return true
-end
-
-local function begin_tidy(slot)
-    if state.importing or state.stage ~= "idle" then return end
-    if not helper.alive then
-        state.backup = nil
-        tidy.pending = slot
-        return
-    end
-    state.stage = "backup"
-    state.status = "backing up your beta saves..."
-    local sent = helper_send("backup", nil, function(r)
-        if r.status ~= "ok" then
-            state.stage = "idle"
-            state.status = "backup failed (" .. tostring(r.message) .. "); nothing was changed"
-            return
-        end
-        state.backup = r.backup
-        L("beta saves backed up: %s files in %s", tostring(r.files), tostring(r.backup))
-        tidy.pending = slot
-    end, 60)
-    if not sent then state.stage = "idle" state.status = "the helper is busy; try again in a moment" end
-end
-
----------------------------------------------------------------------------------------------
 -- UI
+--
+-- The REFramework menu has a short entry that opens the mod's own window. The window lays the
+-- import out as four numbered steps, each in its own card, with the progress and the result
+-- above them and the log under "Details and log". While the import is working, the window stays
+-- up with the REFramework menu closed, so the progress stays visible.
 ---------------------------------------------------------------------------------------------
-local function hunter_text(h)
-    if not h or not h.active then return "(empty)" end
-    return string.format("%s, Palico %s, %s played", h.name or "?", h.palico or "?", playtime_text(h.playtime))
-end
-
-local function draw_source()
-    imgui.text("1. Your Monster Hunter Wilds save")
-    if helper.alive == nil then
-        imgui.text("   (starting the helper plugin...)")
-    end
-    if helper.alive then
-        if helper.pending and helper.pending.op == "pick" then
-            imgui.text("   A folder picker window is open: choose the folder there and press Use this folder.")
-        elseif state.stage == "idle" and not state.importing then
-            if imgui.button("Select save folder...") then
-                local start = source.folder or (helper.info and helper.info.base_default) or ""
-                helper_send("pick", start, take_source)
-            end
-            local def = helper.info and helper.info.base_default
-            if def and helper.info.base_default_ok and not (source.ok and source.folder == def) then
-                imgui.same_line()
-                if imgui.button("Use the usual Steam folder") then helper_send("check", def, take_source, 30) end
-            elseif source.folder and not source.checked then
-                imgui.same_line()
-                if imgui.button("Use the last folder") then helper_send("check", source.folder, take_source, 30) end
-            end
-        end
-        if source.folder then imgui.text("   Folder: " .. source.folder) end
-        if source.checked then
-            for _, f in ipairs(source.files or {}) do
-                imgui.text(string.format("   %s %s (%s)%s", f.present and "[ok]" or "[missing]", f.name, f.role,
-                    f.present and string.format(": %d KB, saved %s", math.floor((f.size or 0) / 1024), f.modified or "?") or ""))
-            end
-            if source.message and not source.ok then imgui.text("   -> " .. source.message) end
-        elseif source.folder then
-            imgui.text("   (press Select save folder... to check it)")
-        end
-    elseif helper.alive == false then
-        imgui.text("   Helper plugin not loaded (reframework/plugins/BetaSaveImportHelper.dll).")
-        imgui.text("   Copy data00-1.bin and data001Slot.bin from Steam\\userdata\\<id>\\2246340\\remote\\win64_save")
-        imgui.text("   into <beta>\\reframework\\data\\save_import\\ yourself.")
-        local have = file_exists(IMPORT_DIR_REL .. "data00-1.bin") and file_exists(IMPORT_DIR_REL .. "data001Slot.bin")
-        imgui.text("   Files present: " .. (have and "yes" or "NO"))
-    end
-end
-
 local function source_ready()
     if helper.alive then return source.ok end
     return file_exists(IMPORT_DIR_REL .. "data00-1.bin") and file_exists(IMPORT_DIR_REL .. "data001Slot.bin")
-end
-
-local function draw_load()
-    imgui.text("2. Load the hunters")
-    if state.stage ~= "idle" or state.importing then
-        if state.backup then imgui.text("   Beta saves backed up to " .. state.backup) end
-        return
-    end
-    if not source_ready() then
-        imgui.text("   (choose a save folder first)")
-        return
-    end
-    if helper.alive then
-        imgui.text("   Backs up your beta saves, imports your game settings (options, controls),")
-        imgui.text("   then shows the hunters in this save. Nothing else is written until you choose.")
-    else
-        imgui.text("   Imports your game settings, then shows the hunters in this save.")
-        local changed, v = imgui.checkbox("I backed up my beta saves myself", state.confirm)
-        if changed then state.confirm = v end
-        if not state.confirm then return end
-    end
-    if imgui.button("Load hunters from this save") then begin_import() end
-end
-
-local function draw_choose()
-    if state.stage ~= "choose" then return end
-    imgui.text("3. Choose the hunters to import")
-    imgui.text("   Base slot N replaces the beta hunter in slot N and keeps that hunter's online IDs.")
-    for i = 0, 2 do
-        local b = state.base[i]
-        local beta = ids.snap and ids.snap.slots[i]
-        if b and b.active then
-            if importable(i) then
-                local c, v = imgui.checkbox(string.format("Slot %d: %s##pick%d", i + 1, hunter_text(b), i), state.pick[i] == true)
-                if c then state.pick[i] = v end
-                imgui.text(string.format("      replaces beta slot %d: %s", i + 1, hunter_text(beta and beta.hunter)))
-            else
-                imgui.text(string.format("   Slot %d: %s", i + 1, hunter_text(b)))
-                imgui.text(string.format("      can't be imported: beta slot %d is empty. Create a hunter there first", i + 1))
-                imgui.text("      (it gives the imported hunter its online IDs).")
-            end
-        else
-            imgui.text(string.format("   Slot %d: (empty in your save)", i + 1))
-        end
-    end
-    local cr, vr = imgui.checkbox("Give the imported hunters new names", rename.on)
-    if cr then rename.on = vr end
-    if rename.on then
-        local c1, v1 = imgui.input_text("New hunter name", rename.hunter)
-        if c1 then rename.hunter = v1 end
-        local c2, v2 = imgui.input_text("New Palico name", rename.palico)
-        if c2 then rename.palico = v2 end
-        imgui.text(string.format("   Up to %d characters. An empty box keeps the imported name.", NAME_MAX))
-        local rp = rename_problem()
-        if rp then imgui.text("   -> " .. rp) end
-    end
-    if imgui.button("Import the ticked hunters") then confirm_choice() end
-    imgui.same_line()
-    if imgui.button(helper.alive and state.backup and "Cancel (restore my beta saves)" or "Cancel") then cancel_choice() end
 end
 
 -- where the import is: fraction done (0-1) and what it is doing now
@@ -1402,82 +1256,449 @@ local function flow_phase()
     return nil
 end
 
+local function switching_back()
+    return state.stage == "choose" and (state.upd_phase or 0) < 2
+end
+
 local function progress_info()
     local st = state.stage
     if st == "backup" then return 0.05, "Backing up your beta saves" end
     if st == "loading" then
         local p = flow_phase() or 2
-        if p < 6 then return 0.10 + 0.05 * (p - 2), "Importing your game settings" end
+        if p < 6 then return 0.10 + 0.05 * (p - 2), "Bringing over your game settings" end
         return 0.35, "Reading the hunters in your save"
     end
     if st == "choose" then
-        if (state.upd_phase or 0) < 2 then return 0.45, "Getting the beta's save slots ready" end
-        return 0.50, "Waiting for you to choose (below)"
+        if switching_back() then return 0.45, "Switching the game back to the beta's saves" end
+        return 0.50, "Waiting for you to choose the hunters"
     end
     if st == "writing" or st == "cancelling" then
         local s = math.min(state.upd_slot or 0, 2)
         local ph = math.min(state.upd_phase or 0, 4)
         local what = st == "cancelling" and "Cancelling: leaving beta slot %d as it is"
-            or (state.chosen[s] and "Writing hunter to beta slot %d" or "Keeping beta slot %d")
+            or (state.chosen[s] and "Writing your hunter into beta slot %d" or "Keeping beta slot %d as it is")
         return 0.50 + 0.45 * (s + ph / 4) / 3, string.format(what, s + 1)
     end
-    if st == "restoring" then return 0.95, "Restoring your beta saves from the backup" end
-    if st == "tidying" then return 0.60, "Saving the cleaned hunter" end
+    if st == "restoring" then return 0.95, "Putting your beta saves back from the backup" end
     return nil
+end
+
+local ui = { open = false, card_h = {}, wrap = {}, wrap_n = 0, err = nil }
+
+-- colours, 0xAABBGGRR
+local C = {
+    text = 0xFFF2EEEC, muted = 0xFFB4AAA4,
+    accent = 0xFFC2782E, accent_hi = 0xFFD98E40, accent_lo = 0xFFA86424,
+    ok = 0xFF7ED67A, warn = 0xFF4FC4F2, err = 0xFF6E6EF2,
+    card = 0xFF2E2925, card_border = 0xFF4A423C,
+    step_now = 0xFFC2782E, step_done = 0xFF3F6B37, step_next = 0xFF3A3632,
+    ok_bg = 0xFF2C4A2A, warn_bg = 0xFF1E3E52, err_bg = 0xFF2A2A5A,
+}
+local TONE = {
+    ok = { bg = C.ok_bg, fg = C.ok, title = "Done" },
+    warn = { bg = C.warn_bg, fg = C.warn, title = "Please note" },
+    error = { bg = C.err_bg, fg = C.err, title = "Something went wrong" },
+}
+
+-- window-wide look (ImGuiCol / ImGuiStyleVar indices)
+local WINDOW_COLORS = {
+    { 0, C.text }, { 2, 0xF51C1816 }, { 10, 0xFF28221E }, { 11, 0xFF342C26 },
+    { 7, 0xFF3F3732 }, { 8, 0xFF4E443E }, { 9, 0xFF5A4E46 }, { 18, 0xFFFFBE78 },
+    { 21, 0xFF4A403A }, { 22, 0xFF5C5048 }, { 23, 0xFF6A5C54 },
+    { 24, 0xFF3A322D }, { 25, 0xFF4A403A }, { 26, 0xFF5A4E46 },
+    { 45, 0xFF342D28 }, { 47, 0xFF3A342F }, { 48, 0x00000000 }, { 49, 0x08FFFFFF },
+}
+
+local WORKING = { backup = true, loading = true, writing = true, cancelling = true, restoring = true }
+local STEPS = { "Find your save", "Back up and load", "Choose hunters", "Import" }
+
+local function em() return imgui.get_default_font_size() end
+
+-- the step the import is on; 5 = all done
+local function current_step()
+    local st = state.stage
+    if st == "writing" or st == "cancelling" or st == "restoring" then return 4 end
+    if st == "choose" then return 3 end
+    if st == "backup" or st == "loading" then return 2 end
+    if state.finished then return 5 end
+    return source_ready() and 2 or 1
+end
+
+-- text split into lines no wider than width (pixels); a long folder path breaks after a separator
+local function wrap_lines(text, width)
+    local key = text .. "\0" .. math.floor(width)
+    local hit = ui.wrap[key]
+    if hit then return hit end
+    local function fits(s) return imgui.calc_text_size(s).x <= width end
+    local lines, line = {}, ""
+    for word in text:gmatch("%S+") do
+        local try = line == "" and word or (line .. " " .. word)
+        if fits(try) then
+            line = try
+        else
+            if line ~= "" then lines[#lines + 1] = line end
+            line = word
+            while not fits(line) do
+                local cut = nil
+                for i = #line - 1, 1, -1 do
+                    local ch = line:sub(i, i)
+                    if (ch == "\\" or ch == "/") and fits(line:sub(1, i)) then cut = i break end
+                end
+                if not cut then break end
+                lines[#lines + 1] = line:sub(1, cut)
+                line = line:sub(cut + 1)
+            end
+        end
+    end
+    if line ~= "" then lines[#lines + 1] = line end
+    if ui.wrap_n > 300 then ui.wrap, ui.wrap_n = {}, 0 end
+    ui.wrap[key], ui.wrap_n = lines, ui.wrap_n + 1
+    return lines
+end
+
+-- a wrapped paragraph that fits the current window or card
+local function para(text, color)
+    local w = imgui.get_window_size().x - imgui.get_cursor_pos().x - em() * 1.2
+    for _, line in ipairs(wrap_lines(text, math.max(w, em() * 8))) do
+        if color then imgui.text_colored(line, color) else imgui.text(line) end
+    end
+end
+
+local function heading(text, color, scale)
+    local ok = pcall(imgui.push_font_size, em() * (scale or 1.2))
+    imgui.text_colored(text, color or C.text)
+    if ok then imgui.pop_font_size() end
+end
+
+-- text at the right edge of the current line
+local function right_tag(text, color)
+    imgui.same_line()
+    local p = imgui.get_cursor_pos()
+    local x = imgui.get_window_size().x - imgui.calc_text_size(text).x - em() * 1.0
+    if x > p.x then imgui.set_cursor_pos(Vector2f.new(x, p.y)) end
+    imgui.text_colored(text, color)
+end
+
+-- a button; primary ones are filled with the accent colour. Returns true when pressed and enabled.
+local function button(label, enabled, primary)
+    if not enabled then imgui.begin_disabled(true) end
+    if primary then
+        imgui.push_style_color(21, C.accent)
+        imgui.push_style_color(22, C.accent_hi)
+        imgui.push_style_color(23, C.accent_lo)
+    end
+    imgui.push_style_var(11, Vector2f.new(em() * 0.9, em() * 0.4)) -- FramePadding
+    local pressed = imgui.button(label)
+    imgui.pop_style_var(1)
+    if primary then imgui.pop_style_color(3) end
+    if not enabled then imgui.end_disabled() end
+    return pressed and enabled
+end
+
+-- a card: a rounded, filled box as wide as the window. Its height is what its content needed
+-- on the previous frame.
+local function card_begin(id, bg, border)
+    local e = em()
+    imgui.push_style_color(3, bg or C.card)                    -- ChildBg
+    imgui.push_style_color(5, border or C.card_border)         -- Border
+    imgui.push_style_var(7, e * 0.5)                           -- ChildRounding
+    imgui.push_style_var(2, Vector2f.new(e * 0.9, e * 0.7))    -- WindowPadding
+    imgui.begin_child_window("##card_" .. id, Vector2f.new(0, ui.card_h[id] or e * 3), true, 8 + 16) -- no scrolling
+    imgui.pop_style_var(2)
+    imgui.pop_style_color(2)
+end
+
+local function card_end(id)
+    ui.card_h[id] = imgui.get_cursor_pos().y + em() * 0.45
+    imgui.end_child_window()
+end
+
+local function card_title(n, title, now)
+    heading(string.format("%d   %s", n, title), n > now and C.muted or C.text)
+    if n < now then right_tag("Done", C.ok) end
+end
+
+local function draw_steps(now)
+    local e = em()
+    imgui.push_style_var(17, Vector2f.new(e * 0.6, e * 0.35)) -- CellPadding
+    imgui.push_style_color(47, 0xF51C1816)                     -- TableBorderLight: the window background
+    if imgui.begin_table("##steps", 4, 32768 + 512) then       -- SizingStretchSame | BordersInnerV
+        imgui.table_next_row()
+        for i, name in ipairs(STEPS) do
+            imgui.table_next_column()
+            imgui.table_set_bg_color(3, i < now and C.step_done or (i == now and C.step_now or C.step_next))
+            imgui.text_colored(string.format("%d  %s", i, name), i > now and C.muted or C.text)
+        end
+        imgui.end_table()
+    end
+    imgui.pop_style_color(1)
+    imgui.pop_style_var(1)
+end
+
+local function draw_banner()
+    if state.stage ~= "idle" then return end
+    local tone = state.tone_text == state.status and TONE[state.tone or ""] or nil
+    if not tone then return end
+    card_begin("banner", tone.bg, tone.fg)
+    heading(state.tone_title or tone.title, tone.fg)
+    para(state.status)
+    if state.finished then para("To import another hunter, restart the beta first.", C.muted) end
+    card_end("banner")
+    imgui.spacing()
 end
 
 local function draw_progress()
     local frac, label = progress_info()
-    if not frac then return end
+    if not frac or (state.stage == "choose" and not switching_back()) then return end
     if label ~= state.step_label then state.step_label, state.step_since = label, os.clock() end
-    imgui.progress_bar(frac, Vector2f.new(-1, 0), string.format("%d%%", math.floor(frac * 100 + 0.5)))
-    local secs = os.clock() - (state.step_since or os.clock())
-    if secs >= 5 and state.stage ~= "choose" then
-        imgui.text(string.format("%s... (%d s)  The game can stop responding for a moment while it saves; let it finish.", label, math.floor(secs)))
-    else
-        imgui.text(label .. "...")
+    local secs = math.floor(os.clock() - (state.step_since or os.clock()))
+    card_begin("progress")
+    heading(label, C.text)
+    imgui.push_style_color(43, C.accent) -- PlotHistogram
+    imgui.progress_bar(frac, Vector2f.new(-1, em() * 1.4), string.format("%d%%", math.floor(frac * 100 + 0.5)))
+    imgui.pop_style_color(1)
+    if secs >= 3 then imgui.text_colored(string.format("%d s on this step", secs), C.muted) end
+    if state.stage == "loading" or switching_back() then
+        para("The game can stop responding for up to two minutes around this step. That's normal: leave it running and don't close it.", C.warn)
+    elseif secs >= 5 then
+        para("The game can stop responding for a moment while it saves. Let it finish.", C.warn)
     end
+    card_end("progress")
+    imgui.spacing()
 end
 
-local function draw_tidy()
-    if state.stage ~= "idle" or state.importing then return end
-    if not imgui.tree_node("Clean up a hunter imported with an earlier version") then return end
-    imgui.text("   Removes the base game's online and social data from a beta hunter (other players met,")
-    imgui.text("   viewed, followed or in your records; session, squad and login-bonus data) and resets")
-    imgui.text("   gear the beta doesn't have. Imports do this by themselves now. Your block list is kept.")
-    local sdm = sdk.get_managed_singleton("app.SaveDataManager")
-    local ready = true
-    if not helper.alive then
-        local changed, v = imgui.checkbox("I backed up my beta saves myself##tidy", state.confirm)
-        if changed then state.confirm = v end
-        ready = state.confirm
-    end
-    for i = 0, 2 do
-        local ok, us = pcall(function() return sdm and sdm:call("getUserSaveData", i) end)
-        if ok and us and us:get_field("Active") ~= 0 then
-            local okh, h = pcall(hunter_summary, us)
-            local label = string.format("Clean up beta slot %d: %s##tidy%d", i + 1, okh and hunter_text(h) or "?", i)
-            if ready and imgui.button(label) then begin_tidy(i) end
+local function draw_source_card(now)
+    card_begin("source")
+    card_title(1, "Find your Monster Hunter Wilds save", now)
+    local idle = state.stage == "idle" and not state.importing
+    if helper.alive == nil then
+        para("Starting the helper plugin...", C.muted)
+    elseif helper.alive then
+        if now <= 1 then
+            para("Choose the folder that holds your save from the full game. The mod only reads it and never changes it.", C.muted)
         end
+        if source.folder then
+            imgui.text_colored("Folder:", C.muted)
+            imgui.same_line()
+            para(shown_path(source.folder))
+            if imgui.is_item_hovered() then imgui.set_tooltip(source.folder) end
+        end
+        if source.checked and source.files and imgui.begin_table("##files", 4, 8192) then -- SizingFixedFit
+            for _, f in ipairs(source.files) do
+                imgui.table_next_row()
+                imgui.table_next_column()
+                imgui.text_colored(f.present and "Found" or "Missing", f.present and C.ok or C.err)
+                imgui.table_next_column()
+                imgui.text(f.name or "?")
+                imgui.table_next_column()
+                imgui.text_colored(f.role or "", C.muted)
+                imgui.table_next_column()
+                if f.present then
+                    imgui.text_colored(string.format("%d KB, saved %s", math.floor((f.size or 0) / 1024), f.modified or "?"), C.muted)
+                end
+            end
+            imgui.end_table()
+        end
+        if source.checked and source.message and not source.ok then para(source.message, C.err) end
+        if helper.pending and helper.pending.op == "pick" then
+            para("A folder picker is open. Choose the folder there, then press \"Use this folder\".", C.warn)
+        elseif idle and not state.finished then
+            imgui.spacing()
+            if button(source.ok and "Choose another folder..." or "Choose folder...", not helper.pending, not source.ok) then
+                helper_send("pick", source.folder or (helper.info and helper.info.base_default) or "", take_source)
+            end
+            local def = helper.info and helper.info.base_default
+            if def and helper.info.base_default_ok and not (source.ok and source.folder == def) then
+                imgui.same_line()
+                if button("Use the usual Steam folder", not helper.pending, false) then helper_send("check", def, take_source, 30) end
+            elseif source.folder and not source.checked then
+                imgui.same_line()
+                if button("Check this folder", not helper.pending, false) then helper_send("check", source.folder, take_source, 30) end
+            end
+        end
+    else
+        para("The helper plugin isn't loaded (reframework\\plugins\\BetaSaveImportHelper.dll), so do this step by hand: copy data00-1.bin and data001Slot.bin from Steam\\userdata\\<your id>\\2246340\\remote\\win64_save into the beta's reframework\\data\\save_import folder.", C.muted)
+        local have = source_ready()
+        imgui.text_colored(have and "Both files found." or "Files not found yet.", have and C.ok or C.warn)
     end
+    card_end("source")
+end
+
+local function draw_load_card(now)
+    card_begin("load")
+    card_title(2, "Back up and load your hunters", now)
+    if now <= 2 then
+        if helper.alive ~= false then
+            para("Backs up the beta's saves, brings over your game settings (options, controls) and reads the hunters in your save. No beta hunter changes until you choose in step 3.", C.muted)
+        else
+            para("Brings over your game settings (options, controls) and reads the hunters in your save. Without the helper plugin there's no automatic backup: copy the beta's save files somewhere safe first.", C.muted)
+            local changed, v = imgui.checkbox("I backed up my beta saves myself", state.confirm)
+            if changed then state.confirm = v end
+        end
+        para("Use this at the title screen. It can take up to two minutes, and the game may stop responding for part of it.", C.muted)
+        imgui.spacing()
+        local idle = state.stage == "idle" and not state.importing
+        local can = idle and source_ready() and (helper.alive or state.confirm) and not helper.pending
+        if button("Back up and load hunters", can, true) then begin_import() end
+        if idle and not source_ready() then
+            imgui.same_line()
+            imgui.text_colored("Finish step 1 first.", C.muted)
+        end
+    elseif state.backup then
+        para("Beta saves backed up to " .. state.backup, C.muted)
+    end
+    card_end("load")
+end
+
+local function draw_choose_card(now)
+    card_begin("choose")
+    card_title(3, "Choose the hunters to import", now)
+    if state.stage ~= "choose" then
+        if now < 3 then
+            para("Your hunters show up here after step 2.", C.muted)
+        else
+            local list = {}
+            for i = 0, 2 do
+                if state.chosen[i] then list[#list + 1] = string.format("slot %d (%s)", i + 1, state.base[i] and state.base[i].name or "?") end
+            end
+            para(#list > 0 and ("Chosen: " .. table.concat(list, ", ") .. ".") or "No hunter was chosen.", C.muted)
+        end
+        card_end("choose")
+        return
+    end
+    para("Each hunter goes into the beta slot with the same number and takes over that beta hunter's online IDs. Beta slots you leave unticked keep their hunters.", C.muted)
+    imgui.spacing()
+    local e = em()
+    imgui.push_style_var(17, Vector2f.new(e * 0.5, e * 0.35)) -- CellPadding
+    if imgui.begin_table("##hunters", 3, 64 + 128 + 24576 + 2097152) then -- RowBg | BordersInnerH | SizingStretchProp | PadOuterX
+        imgui.table_setup_column("Import", 16, e * 3.5)              -- WidthFixed
+        imgui.table_setup_column("Your hunter (full game)", 8, 1.0)  -- WidthStretch
+        imgui.table_setup_column("Now in the beta", 8, 1.0)
+        imgui.table_headers_row()
+        for i = 0, 2 do
+            local b = state.base[i]
+            local bh = ids.snap and ids.snap.slots[i] and ids.snap.slots[i].hunter
+            local has_base, has_beta = b and b.active, bh and bh.active
+            imgui.table_next_row()
+            imgui.table_next_column()
+            if has_base and importable(i) then
+                local c, v = imgui.checkbox("##pick" .. i, state.pick[i] == true)
+                if c then state.pick[i] = v end
+            end
+            imgui.table_next_column()
+            if has_base then
+                imgui.text(string.format("Slot %d: %s", i + 1, b.name or "?"))
+                imgui.text_colored(string.format("Palico %s, %s played", b.palico or "?", playtime_text(b.playtime)), C.muted)
+            else
+                imgui.text_colored(string.format("Slot %d: empty", i + 1), C.muted)
+            end
+            imgui.table_next_column()
+            if has_beta then
+                imgui.text(string.format("Slot %d: %s", i + 1, bh.name or "?"))
+                local fate = (has_base and state.pick[i]) and "replaced by your hunter" or "stays as it is"
+                imgui.text_colored(string.format("Palico %s, %s played, %s", bh.palico or "?", playtime_text(bh.playtime), fate), C.muted)
+            elseif has_base then
+                imgui.text_colored(string.format("Slot %d: empty", i + 1), C.warn)
+                imgui.text_colored("Create a beta hunter here first to import into it.", C.warn)
+            else
+                imgui.text_colored(string.format("Slot %d: empty", i + 1), C.muted)
+            end
+        end
+        imgui.end_table()
+    end
+    imgui.pop_style_var(1)
+    imgui.spacing()
+    local cr, vr = imgui.checkbox("Give the imported hunters new names", rename.on)
+    if cr then rename.on = vr end
+    if rename.on then
+        imgui.indent(e * 1.6)
+        imgui.set_next_item_width(e * 9)
+        local c1, v1 = imgui.input_text("Hunter name", rename.hunter)
+        if c1 then rename.hunter = v1 end
+        imgui.same_line()
+        imgui.set_next_item_width(e * 9)
+        local c2, v2 = imgui.input_text("Palico name", rename.palico)
+        if c2 then rename.palico = v2 end
+        para(string.format("Up to %d characters each. Leave a box empty to keep that name.", NAME_MAX), C.muted)
+        local rp = rename_problem()
+        if rp then para("To fix: " .. rp .. ".", C.warn) end
+        imgui.unindent(e * 1.6)
+    end
+    imgui.spacing()
+    local n = picked_count()
+    if button(n > 1 and string.format("Import %d hunters", n) or "Import the ticked hunter", n > 0 and not rename_problem(), true) then
+        confirm_choice()
+    end
+    imgui.same_line()
+    if button(helper.alive and state.backup and "Cancel and restore my beta saves" or "Cancel", true, false) then cancel_choice() end
+    if n == 0 then para("Tick a hunter to import, or press Cancel.", C.muted) end
+    if state.tone_text == state.status and state.tone == "warn" then para(state.status, C.warn) end
+    card_end("choose")
+end
+
+local function draw_details()
+    imgui.spacing()
+    if not imgui.tree_node("Details and log") then return end
+    if state.backup then para("Backup of the beta saves: " .. state.backup, C.muted) end
+    para(string.format("Content guard (repairs references the beta can't build, after every save load): %d save fixes, %d blocked builds since the game started.",
+        #guard.fixes, guard.skipped), C.muted)
+    if ui.err then para("Window error: " .. ui.err, C.err) end
+    if imgui.button("Copy the log") then imgui.set_clipboard(table.concat(state.log, "\n")) end
+    for _, line in ipairs(state.log) do para(line, C.muted) end
     imgui.tree_pop()
 end
 
+local function draw_window_contents()
+    local now = current_step()
+    heading("Import your hunter into the beta", C.text, 1.35)
+    para("Copies a hunter from your Monster Hunter Wilds save into this beta. It keeps the beta's online IDs and leaves out the full game's online contacts and gear the beta doesn't have.", C.muted)
+    imgui.spacing()
+    draw_steps(now)
+    imgui.spacing()
+    draw_banner()
+    draw_progress()
+    draw_source_card(now)
+    imgui.spacing()
+    draw_load_card(now)
+    imgui.spacing()
+    draw_choose_card(now)
+    draw_details()
+end
+
+re.on_frame(function()
+    if not ui.open then return end
+    -- with the REFramework menu closed, stay up only while the import is working
+    if not (reframework:is_drawing_ui() or WORKING[state.stage]) then return end
+    local e = em()
+    local ds = imgui.get_display_size()
+    imgui.set_next_window_pos(Vector2f.new(ds.x * 0.5, ds.y * 0.5), 4, Vector2f.new(0.5, 0.5)) -- FirstUseEver, centred
+    imgui.set_next_window_size(Vector2f.new(math.min(e * 40, ds.x * 0.9), math.min(e * 38, ds.y * 0.85)), 4)
+    for _, c in ipairs(WINDOW_COLORS) do imgui.push_style_color(c[1], c[2]) end
+    imgui.push_style_var(3, e * 0.5)                         -- WindowRounding
+    imgui.push_style_var(2, Vector2f.new(e * 1.0, e * 0.8))  -- WindowPadding
+    imgui.push_style_var(12, e * 0.3)                        -- FrameRounding
+    imgui.push_style_var(14, Vector2f.new(e * 0.5, e * 0.4)) -- ItemSpacing
+    local still_open = imgui.begin_window("Base Save Import (beta)##BetaSaveImportWindow", true, 32) -- NoCollapse
+    local ok, err = pcall(draw_window_contents)
+    if not ok and ui.err ~= tostring(err) then
+        ui.err = tostring(err)
+        L("window error: %s", ui.err)
+    end
+    imgui.end_window()
+    imgui.pop_style_var(4)
+    imgui.pop_style_color(#WINDOW_COLORS)
+    if still_open == false then ui.open = false end
+end)
+
 re.on_draw_ui(function()
     if not imgui.tree_node("Base Save Import (beta)") then return end
-    draw_source()
-    imgui.separator()
-    draw_load()
-    draw_choose()
-    draw_tidy()
-    imgui.separator()
-    draw_progress()
-    imgui.text("Status: " .. state.status)
-    imgui.text(string.format("Content guard: %d save fixes, %d blocked builds", #guard.fixes, guard.skipped))
-    if imgui.tree_node("Log") then
-        for _, line in ipairs(state.log) do imgui.text(line) end
-        imgui.tree_pop()
+    imgui.text("Copies a hunter from your Monster Hunter Wilds save into this beta.")
+    if imgui.button(ui.open and "Close the import window" or "Open the import window") then ui.open = not ui.open end
+    if state.stage ~= "idle" then
+        imgui.same_line()
+        imgui.text_colored("Import in progress", C.warn)
     end
+    imgui.text_colored(string.format("Content guard: %d save fixes, %d blocked builds", #guard.fixes, guard.skipped), C.muted)
     imgui.tree_pop()
 end)
 
@@ -1487,5 +1708,4 @@ _G.BetaSaveImport = { start = start_import, begin = begin_import, confirm = conf
                       ids = ids, snapshot_ids = snapshot_ids, rename = rename, helper = helper, source = source,
                       helper_send = helper_send, take_source = take_source, clean = clean, fix_charms = fix_charms,
                       fix_insects = fix_insects, fix_layered = fix_layered, gear_report = gear_report,
-                      scrub_slot = scrub_slot, scrub_system = scrub_system, charm_ok = charm_ok,
-                      tidy = tidy, begin_tidy = begin_tidy }
+                      scrub_slot = scrub_slot, scrub_system = scrub_system, charm_ok = charm_ok, ui = ui }

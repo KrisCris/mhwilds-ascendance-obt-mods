@@ -30,6 +30,8 @@ and backs up the beta's saves first.
 
 The importer only reads the full game's save folder and never writes to it.
 
+![An imported hunter at the beta's save select](images/result.jpg)
+
 ## Requirements
 
 - The Monster Hunter Wilds "Ascendance" beta on Steam, and your full-game save

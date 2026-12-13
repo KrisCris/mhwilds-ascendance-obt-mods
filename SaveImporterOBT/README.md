@@ -30,8 +30,8 @@ and backs up the beta's saves first.
   "Cancel and restore my beta saves" puts them back.
 - **Content guard.** While installed, it repairs full-game data the beta can't use after every save
   load, such as pendants and Seikret outfits the beta lacks (those crash it at the title screen).
-  It also removes a name card photo the beta reports as missing, which fixes hunters imported with
-  1.0.0 or 1.0.1.
+  It also removes name card photos whose files aren't in the beta's save folder, before the game
+  goes online. That fixes hunters imported with 1.0.0 or 1.0.1.
 
 The importer only reads the full game's save folder and never writes to it.
 
@@ -44,7 +44,8 @@ The importer only reads the full game's save folder and never writes to it.
   `data001Slot.bin`).
 - [REFramework](https://github.com/praydog/REFramework). Tested with v1.5.9.1 (build 725).
 - The helper plugin `reframework/plugins/BetaSaveImportHelper.dll`, which is in the zip. It opens
-  the folder picker, copies the save and makes the backup. To build it from source instead, run
+  the folder picker, copies the save, makes the backup and lists the beta's save files for the
+  content guard. To build it from source instead, run
   `reframework/plugins_src/BetaSaveImportHelper/build.cmd` (needs Visual Studio 2022 or newer with
   the C++ workload; the game must be closed).
 
@@ -87,8 +88,8 @@ and the Steam account number, so you can share it.
 ## Known issues
 
 - Step 2 can take a minute or two, and the game doesn't respond until it finishes. Wait for it, and don't click the window in the meantime.
-- Imported with 1.0.0 or 1.0.1 and the beta says it couldn't read the photo set in your hunter profile: update to 1.0.2. The message shows once more, then that photo is removed.
-- If the beta stays on a black screen after crashing with such a hunter, restore the backup by hand (see above) and import again with 1.0.2.
+- Imported with 1.0.0 or 1.0.1 and the beta says it couldn't read the photo set in your hunter profile, crashes when you enter a lobby or stays on a black screen at start: update to 1.0.2.
+- If the black screen stays with 1.0.2, restore the backup by hand (see above) and import again with 1.0.2.
 
 ## How it works
 
@@ -102,8 +103,9 @@ clean-up). The beta writes the result through its normal save path.
 ## Changes
 
 - **1.0.2:** removes the photo panels and photo background from the imported hunter's name card. The
-  photos aren't copied, so the beta showed "couldn't read the photo set in the hunter profile".
-  The content guard fixes hunters imported with 1.0.0 or 1.0.1 the first time that message appears.
+  photos aren't copied, so the beta showed "couldn't read the photo set in the hunter profile",
+  and players reported a black screen at start or a crash entering a lobby. The content guard
+  removes such photos from hunters imported with 1.0.0 or 1.0.1 when the save loads.
   Step 2 no longer fails on some REFramework versions (could not take a reference on a new string).
 - **1.0.1:** imports one hunter, from any full-game slot, into beta slot 1 (the beta has one hunter
   slot). Before, each ticked slot went into the beta slot with the same number.

@@ -14,7 +14,8 @@
 //
 // Lua asks by writing reframework/data/save_import/helper_request.txt (key=value lines, last
 // line "end=1"); the answer is written to helper_result.json (same folder) with the request's id.
-// On start the plugin writes helper_info.json there (default folders, whether a save was found).
+// On start, and on an "info" request, the plugin writes helper_info.json there (default folders,
+// whether a save was found, the names of the files in the beta's save folder).
 //
 // Build (x64 Native Tools prompt):  build.cmd
 // Install: copy BetaSaveImportHelper.dll to <beta>\reframework\plugins\
@@ -241,16 +242,33 @@ Files describe(const fs::path& dir) {
     return r;
 }
 
+// names of the files in the beta's save folder; the Lua side looks for name card photo files there
+std::string file_names(const fs::path& dir) {
+    std::string j = "[";
+    std::error_code ec;
+    bool first = true;
+    if (!dir.empty() && fs::is_directory(dir, ec)) {
+        for (auto& e : fs::directory_iterator(dir, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            if (!first) j += ",";
+            first = false;
+            j += jstr(u8(e.path().filename()));
+        }
+    }
+    return j + "]";
+}
+
 void write_info() {
     auto base = app_saves(BASE_APP), beta = app_saves(BETA_APP);
     Files f = describe(base);
     std::error_code ec;
-    std::string j = "{\"version\":1"
+    std::string j = "{\"version\":2"
         ",\"steam\":" + jstr(u8(g_steam_dir)) +
         ",\"base_default\":" + jstr(u8(base)) +
         ",\"base_default_ok\":" + jbool(!base.empty() && f.settings && f.hunters) +
         ",\"beta_saves\":" + jstr(u8(beta)) +
         ",\"beta_saves_ok\":" + jbool(!beta.empty() && fs::is_directory(beta, ec)) +
+        ",\"beta_files\":" + file_names(beta) +
         ",\"backup_root\":" + jstr(u8(g_backup_root)) + "}";
     write_json(L"helper_info.json", j);
 }

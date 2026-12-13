@@ -141,8 +141,10 @@ end
 -- BetaSaveImportHelper plugin (reframework/plugins/BetaSaveImportHelper.dll)
 --
 -- Lua can only touch files under reframework/data, so the folder picker, the check of the
--- chosen folder and the beta save backup/restore are done by the plugin. One request at a time:
--- save_import/helper_request.txt (key=value lines, "end=1" last) -> save_import/helper_result.json.
+-- chosen folder and the beta save backup/restore are done by the plugin. Its helper_info.json
+-- also lists the files in the beta's save folder (for the content guard's photo check).
+-- One request at a time: save_import/helper_request.txt (key=value lines, "end=1" last) ->
+-- save_import/helper_result.json.
 ---------------------------------------------------------------------------------------------
 local HELPER_REQ = IMPORT_DIR_REL .. "helper_request.txt"
 local HELPER_RES = IMPORT_DIR_REL .. "helper_result.json"
@@ -270,14 +272,16 @@ local function guid_str(lo, hi) return string.format("%016X%016X", hi, lo) end
 
 -- A new managed string that the save data will own. Writing the pointer into a field doesn't take a
 -- reference, so the string gets a permanent extra one, and the script also keeps it in kept_strings
--- for the rest of the session: on some REFramework builds add_ref_permanent doesn't raise the count.
--- Whether a write worked is checked by reading the field back, not by the count. The old string in
--- that field is left alone (a few leaked bytes).
+-- for the rest of the session. Whether a write worked is checked by reading the field back, not by
+-- the count: some REFramework builds report a new string's count as 4294967295 (-1 read unsigned)
+-- and 1 after add_ref_permanent. The old string in that field is left alone (a few leaked bytes).
 local kept_strings = {}
 local ref_note_done = false
-local function ref_count(s)
+local function ref_count(s) -- signed 32-bit, or nil
     local ok, n = pcall(s.get_reference_count, s)
-    return ok and n or nil
+    if not ok or math.type(n) ~= "integer" then return nil end
+    n = n & 0xFFFFFFFF
+    return n >= 0x80000000 and n - 0x100000000 or n
 end
 local function owned_str(text)
     local ok, s = pcall(sdk.create_managed_string, text)
@@ -1158,14 +1162,58 @@ end
 -- (see fix_outer_flags), so layered armor made in the base game shows as owned.
 --
 -- Name card photos (hunters imported before 1.0.2 still point at the full game's photos, which
--- the beta doesn't have): when the game reports that a name card photo has no save file (the
--- photo load ends with NO_DATA, the "couldn't read the photo set in the hunter profile" message),
--- that photo panel or background is reset as on import (fix_photos). The message shows that one
--- time; the change is written on the game's next save. Photos that load are never touched, so a
--- photo set in the beta stays. Clearing them after every load instead would also remove photos
--- the player set in the beta, since the mod can't see which photo files exist.
+-- the beta doesn't have). At hunter login the game uploads the name card
+-- (cGUIHunterProfileController.requestUpload builds it from the save right then); a photo it
+-- can't load sends that upload to its FailLoad step and the login to an app error. Players with
+-- such hunters reported the "couldn't read the photo set in the hunter profile" message, a black
+-- screen after the server check and a crash entering the lobby. So, after every save load and
+-- just before that upload, a photo panel or background whose save file isn't in the beta's save
+-- folder is reset as on import (fix_photos); the change is written on the game's next save.
+-- Name card photo i (hunter slot + 10 * part) is the file "SS<n>_data<101 + i>Slot.bin"; the
+-- helper plugin lists the folder in helper_info.json when the game starts. Without that list
+-- nothing is cleared up front, and once the game saves a name card photo in this session the
+-- list is out of date, so the check stops until the next start: a photo set in the beta stays.
+-- Fallback: when a photo load ends with NO_DATA (the message), that photo is reset too.
 ---------------------------------------------------------------------------------------------
 local guard = { fixes = {}, skipped = 0, skip_ret = false }
+
+-- true / false = name card photo `index` has / hasn't a save file; nil = can't tell
+local photo_files = { off = false }
+local function photo_file_exists(index)
+    if photo_files.off then return nil end
+    local files = helper.info and helper.info.beta_files
+    if type(files) ~= "table" then return nil end
+    local want, settings, found = string.format("data%03dslot.bin", 101 + index), false, false
+    for _, f in ipairs(files) do
+        local n = tostring(f):lower()
+        if n:find("data00-1.bin", 1, true) then settings = true end
+        if n == want or n:match("^ss%d+_(.+)$") == want then found = true end
+    end
+    if not settings then return nil end -- no beta save in that folder: don't trust the list
+    return found
+end
+
+local function clear_missing_photos(reason)
+    if state.importing then return end -- the slots in memory are the full game's then
+    local sdm = sdk.get_managed_singleton("app.SaveDataManager")
+    if not sdm then return end
+    for slot = 0, 2 do
+        local ok, us = pcall(sdm.call, sdm, "getUserSaveData", slot)
+        if ok and us and us:get_field("Active") ~= 0 then
+            for part = 0, 2 do
+                if photo_file_exists(slot + 10 * part) == false then
+                    local n, which = fix_photos(us, part)
+                    if n > 0 then
+                        local msg = string.format("slot %d: %s reset; its photo file isn't in the beta's save folder (%s)",
+                            slot + 1, table.concat(which, ", "), reason)
+                        guard.fixes[#guard.fixes + 1] = msg
+                        L("%s", msg)
+                    end
+                end
+            end
+        end
+    end
+end
 
 local function porter_pack(ptid)
     local pm = sdk.get_managed_singleton("app.PorterManager")
@@ -1216,6 +1264,8 @@ local function sanitize_slots(reason)
             end
         end
     end
+    local okp, ep = pcall(clear_missing_photos, reason)
+    if not okp then L("name card photo file check error: %s", tostring(ep)) end
 end
 
 -- The end of a name card photo load (cFlowHunterProfilePhotoLoad's callback, which shows the
@@ -1260,6 +1310,34 @@ local function install_guard()
         end, nil)
     end)
     if not ok then L("name card photo check not installed: %s", tostring(e)) end
+
+    ok, e = pcall(function()
+        local GC = sdk.find_type_definition("app.cGUIHunterProfileController")
+        local m = GC and GC:get_method("requestUpload")
+        if not m then error("name card upload not found") end
+        sdk.hook(m, function(args)
+            local okc, ec = pcall(clear_missing_photos, "before the name card upload")
+            if not okc then L("name card photo file check error: %s", tostring(ec)) end
+        end, nil)
+        local n = 0
+        for _, sm in ipairs(SDM:get_methods()) do
+            local name = sm:get_name()
+            if name == "requestPhotoDataSave" or name == "systemRequestHunterProfilePhotoSave" then
+                sdk.hook(sm, function(args)
+                    if not photo_files.off then
+                        photo_files.off = true
+                        L("the game is saving a photo; the name card photo file check is off until the next start")
+                    end
+                end, nil)
+                n = n + 1
+            end
+        end
+        if n == 0 then error("photo save not found") end
+    end)
+    if not ok then
+        photo_files.off = true
+        L("name card photo file check not installed: %s", tostring(e))
+    end
 
     local CAT = sdk.find_type_definition("app.cPorterCatalogHolder")
     sdk.hook(CAT:get_method("duplicateEquipPrefab"), function(args)
@@ -1322,6 +1400,7 @@ local function start_import()
     state.upd_phase, state.upd_slot, state.step_label, state.wait = 0, 0, nil, nil
     clean.slot_done, clean.system_done, clean.log = nil, nil, {}
     rename.done = {}
+    photo_files.off = true -- the import (or a restore) changes the save folder: its list is out of date
     state.importing = true
     state.stage = "loading"
     set_status("Bringing over your settings and reading your hunters...")

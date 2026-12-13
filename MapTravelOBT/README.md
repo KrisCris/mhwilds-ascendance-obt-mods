@@ -12,13 +12,11 @@ it to a region and camp, as in the full game.
 
 ## Features
 
-- **Travel from the world map outside a quest**, from anywhere, the Grand Hub included. Press **M**
-  for the map, then **R** for the world map, and pick a region and a camp.
+- **Travel from the world map outside a quest**, from anywhere, the Grand Hub included.
 - **Only regions that work.** The map offers Oilwell Basin, the beta's new region, the Grand Hub
   and the Training Area. The full game's other regions are missing from the beta or crash it, so
   they are left off. The new region is offered even if your story hasn't opened it, for example
   on a hunter imported from the full game.
-- **Up/down moves between regions** (W/S, the arrow keys or the d-pad).
 
 ![The world map with English labels](images/world-map.jpg)
 
@@ -31,24 +29,17 @@ it to a region and camp, as in the full game.
 
 ## Install
 
-- **Mod manager:** the zip has the usual Nexus layout (`modinfo.ini` and `reframework/` at the root), so Fluffy Mod Manager can install it.
-- **By hand:** copy the `reframework` folder from the zip into the beta's game folder
-  (`...\steamapps\common\MonsterHunterWildsBetatest`).
-
+Copy the `reframework` folder from the zip into the beta's game folder
+(`...\steamapps\common\MonsterHunterWildsBetatest`).
 The zip holds `reframework/autorun/MapTravelOBT.lua` and the `reframework/autorun/MapTravelOBT/`
 folder.
-
-**Coming from VanillaExperience or BetaSaveImport?** Delete `reframework\autorun\VanillaExperience.lua`
-and the `reframework\autorun\VanillaExperience\` folder (or `reframework\autorun\BetaSaveImport.lua`)
-before you install. The old bundle and this mod would hook the same game code twice.
 
 ## How to use
 
 ![How to use Map Travel](images/how-to.jpg)
 
-1. Outside a quest, press **M** to open the map, then **R** for the world map.
-2. Pick a region (up/down: W/S, arrow keys or d-pad), then a camp, and confirm.
-3. To turn travel off, open the REFramework menu (**Insert** by default) → **Script Generated UI**
+1. Outside a quest, the world map now opens anywhere. Travel from it as in the full game.
+2. To turn travel off, open the REFramework menu (**Insert** by default) → **Script Generated UI**
    → **Map Travel (Ascendance OBT)**.
 
 The setting is saved in `reframework/data/MapTravelOBT/settings.json`.

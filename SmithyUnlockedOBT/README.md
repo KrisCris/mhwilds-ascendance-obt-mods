@@ -37,24 +37,17 @@ line and fixes what stops forging from working in the beta.
 
 ## Install
 
-- **Mod manager:** the zip has the usual Nexus layout (`modinfo.ini` and `reframework/` at the root), so Fluffy Mod Manager can install it.
-- **By hand:** copy the `reframework` folder from the zip into the beta's game folder
-  (`...\steamapps\common\MonsterHunterWildsBetatest`).
-
+Copy the `reframework` folder from the zip into the beta's game folder
+(`...\steamapps\common\MonsterHunterWildsBetatest`).
 The zip holds `reframework/autorun/SmithyUnlockedOBT.lua` and the
 `reframework/autorun/SmithyUnlockedOBT/` folder.
-
-**Coming from VanillaExperience or BetaSaveImport?** Delete `reframework\autorun\VanillaExperience.lua`
-and the `reframework\autorun\VanillaExperience\` folder (or `reframework\autorun\BetaSaveImport.lua`)
-before you install. The old bundle and this mod would hook the same game code twice.
 
 ## How to use
 
 ![How to use Smithy Unlocked](images/how-to.jpg)
 
 1. Talk to the smith. When the "not ready yet" line ends, the smithy menu opens.
-2. Forge and upgrade as in the full game.
-3. To change the options, open the REFramework menu (**Insert** by default) → **Script Generated UI**
+2. To change the options, open the REFramework menu (**Insert** by default) → **Script Generated UI**
    → **Smithy Unlocked (Ascendance OBT)**.
 
 Your choices are saved in `reframework/data/SmithyUnlockedOBT/settings.json`.
@@ -66,8 +59,6 @@ Your choices are saved in `reframework/data/SmithyUnlockedOBT/settings.json`.
   save like any other gear.
 - It works on its own. It also works next to [Map Travel](../MapTravelOBT) and the
   [Save Importer](../SaveImporterOBT).
-- The old VanillaExperience bundle had switches for other hub facilities. They were dropped: only
-  the smithy was verified in game.
 
 ## How it works
 

@@ -11,12 +11,10 @@
 
 ## 功能
 
-- **在任务外从世界地图快速移动**，随处可用，包括大集会所。按 **M** 打开地图，再按 **R** 切到世界地图，
-  然后选择地区和营地。
+- **在任务外从世界地图快速移动**，随处可用，包括大集会所。
 - **只显示能用的地区。** 地图上只有涌油山谷（Oilwell Basin）、测试版新地区（云居遗迹群）、大集会所和训练场。
   正式版的其他地区在测试版里缺失，或者会让测试版崩溃，所以不显示。即使你的剧情进度还没开放新地区
   （比如从正式版导入的猎人），也能选它。
-- **上下键切换地区**（W/S、方向键或十字键）。
 
 ![带英文标注的世界地图](images/world-map.jpg)
 
@@ -29,24 +27,15 @@
 
 ## 安装
 
-- **模组管理器：** 压缩包是 Nexus 的常见结构（根目录下是 `modinfo.ini` 和 `reframework/`），
-  可以用 Fluffy Mod Manager 安装。
-- **手动安装：** 把压缩包里的 `reframework` 文件夹复制到测试版的游戏目录
-  （`...\steamapps\common\MonsterHunterWildsBetatest`）。
-
+把压缩包里的 `reframework` 文件夹复制到测试版的游戏目录（`...\steamapps\common\MonsterHunterWildsBetatest`）。
 压缩包里是 `reframework/autorun/MapTravelOBT.lua` 和 `reframework/autorun/MapTravelOBT/` 文件夹。
-
-**用过 VanillaExperience 或 BetaSaveImport？** 安装前先删除 `reframework\autorun\VanillaExperience.lua`
-和 `reframework\autorun\VanillaExperience\` 文件夹（或 `reframework\autorun\BetaSaveImport.lua`）。
-旧的合集和本模组会重复挂钩同一段游戏代码。
 
 ## 使用方法
 
 ![地图快速移动的使用方法](images/how-to.jpg)
 
-1. 在任务外按 **M** 打开地图，再按 **R** 切到世界地图。
-2. 选择地区（上下切换：W/S、方向键或十字键），再选营地，然后确定。
-3. 要关闭快速移动，打开 REFramework 菜单（默认按 **Insert**）→ **Script Generated UI** →
+1. 在任务外，世界地图现在随处都能打开，像正式版一样从地图移动即可。
+2. 要关闭快速移动，打开 REFramework 菜单（默认按 **Insert**）→ **Script Generated UI** →
    **Map Travel (Ascendance OBT)**。
 
 设置保存在 `reframework/data/MapTravelOBT/settings.json`。

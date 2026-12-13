@@ -33,24 +33,15 @@
 
 ## 安装
 
-- **模组管理器：** 压缩包是 Nexus 的常见结构（根目录下是 `modinfo.ini` 和 `reframework/`），
-  可以用 Fluffy Mod Manager 安装。
-- **手动安装：** 把压缩包里的 `reframework` 文件夹复制到测试版的游戏目录
-  （`...\steamapps\common\MonsterHunterWildsBetatest`）。
-
+把压缩包里的 `reframework` 文件夹复制到测试版的游戏目录（`...\steamapps\common\MonsterHunterWildsBetatest`）。
 压缩包里是 `reframework/autorun/SmithyUnlockedOBT.lua` 和 `reframework/autorun/SmithyUnlockedOBT/` 文件夹。
-
-**用过 VanillaExperience 或 BetaSaveImport？** 安装前先删除 `reframework\autorun\VanillaExperience.lua`
-和 `reframework\autorun\VanillaExperience\` 文件夹（或 `reframework\autorun\BetaSaveImport.lua`）。
-旧的合集和本模组会重复挂钩同一段游戏代码。
 
 ## 使用方法
 
 ![铁匠铺解锁的使用方法](images/how-to.jpg)
 
 1. 和工匠对话。"还没准备好"的台词结束后，工匠菜单就会打开。
-2. 像正式版一样生产和强化装备。
-3. 要修改选项，打开 REFramework 菜单（默认按 **Insert**）→ **Script Generated UI** →
+2. 要修改选项，打开 REFramework 菜单（默认按 **Insert**）→ **Script Generated UI** →
    **Smithy Unlocked (Ascendance OBT)**。
 
 设置保存在 `reframework/data/SmithyUnlockedOBT/settings.json`。
@@ -61,7 +52,6 @@
   已经做出来的装备和其他装备一样保存在存档里。
 - 本模组可以单独使用，也可以和[地图快速移动](../MapTravelOBT/README.zh-CN.md)、
   [存档导入](../SaveImporterOBT/README.zh-CN.md)一起使用。
-- 旧的 VanillaExperience 合集还有其他设施的开关，现在已经去掉了：游戏里只验证过铁匠铺。
 
 ## 原理
 

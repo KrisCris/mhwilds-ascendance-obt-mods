@@ -1,6 +1,6 @@
 -- Save Importer (Ascendance OBT)  (REFramework Lua mod for the Monster Hunter Wilds DLC beta)
 --
--- Copies your hunters from your full-game save into the beta, keeping the beta's online IDs, and
+-- Copies a hunter from your full-game save into the beta, keeping the beta's online IDs, and
 -- repairs base-game data the beta can't use after every save load (the content guard). The work
 -- is in SaveImporterOBT/import.lua; this file draws its window. The folder picker, the copy and
 -- the backup use the BetaSaveImportHelper plugin (reframework/plugins) when it is installed.
@@ -28,7 +28,7 @@ end)
 
 re.on_draw_ui(function()
     if not imgui.tree_node(NAME) then return end
-    imgui.text("Copies your hunters from your full-game save into the beta.")
+    imgui.text("Copies a hunter from your full-game save into the beta.")
     if imgui.button(view.open and "Close the window" or "Open the window") then view.open = not view.open end
     local ok, text, color = pcall(import.summary)
     if ok then imgui.text_colored(text, color or U.C.muted) end

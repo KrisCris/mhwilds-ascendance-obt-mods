@@ -23,9 +23,9 @@
 --   2. Back up and load: backs up the beta's saves to
 --      reframework/data/beta_save_backup/auto_<date>_<time>/, imports the base game's settings,
 --      and reads its hunters. The import then waits for you.
---   3. Choose hunters: tick the hunters to import (base slot N goes into beta slot N, which must
---      already hold a beta hunter: its online IDs are kept), optionally give them new names, and
---      press Import. Beta slots you don't tick keep their hunters. Cancel restores the backup.
+--   3. Choose a hunter: tick the base game hunter to import. It goes into beta slot 1, which must
+--      already hold a beta hunter (its online IDs are kept). Optionally give it new names, then
+--      press Import. Cancel restores the backup.
 --   4. Import: when it reports success, quit and restart the beta.
 --   Steps 1 and 2 use the BetaSaveImportHelper plugin (reframework/plugins). Without it, copy the
 --   two files into reframework/data/save_import/ yourself and back up the beta's saves first.
@@ -48,7 +48,7 @@
 -- from "RequestWrite" straight to "DoneWrite", the path the game uses for slots it must not
 -- overwrite.
 --
--- Optional new names: tick "Give the imported hunters new names" and type a hunter and/or Palico
+-- Optional new names: tick "Give the imported hunter new names" and type a hunter and/or Palico
 -- name before importing. They are written into every imported hunter (cBasicParam.CharName /
 -- OtomoName) just before the converter saves it; an empty box keeps the imported name.
 --
@@ -59,6 +59,7 @@
 
 local IMPORT_DIR_REL = "save_import/"                         -- for io.open (relative to reframework/data)
 local IMPORT_MOUNT = "./reframework/data/save_import"         -- for the save service (relative to game folder)
+local TARGET = 0   -- the beta slot the chosen hunter goes into (beta slot 1: the beta keeps one hunter)
 
 local state = {
     importing = false,
@@ -76,7 +77,8 @@ local state = {
     stage = "idle",
     backup = nil,             -- folder of this import's automatic backup
     base = {},                -- [slot] = summary of the base game's hunter (read once loaded)
-    chosen = {},              -- [slot] = true: import this base slot
+    chosen = {},              -- [slot] = true: write this beta slot (only TARGET)
+    source = nil,             -- the base slot whose hunter goes into TARGET
     pick = {},                -- [slot] = checkbox state in the UI
     skipped = {},             -- [slot] = true once a slot write was skipped
     failed_before_choice = false,
@@ -837,12 +839,12 @@ local function clean_imported_slot(slot)
     clean.slot_done[slot] = true
     local social = scrub_slot(us, slot, rename.on and clean_name(rename.hunter) or "")
     local charms = fix_charms(us)
-    if charms > 0 then note("slot %d: %d charm references reset to no charm (the beta has no charms)", slot + 1, charms) end
+    if charms > 0 then note("slot %d: %d pendant references reset to no pendant (the beta has no pendants)", slot + 1, charms) end
     local insects = fix_insects(us)
     if insects > 0 then note("slot %d: %d Kinsect appearance fields set to the beta's default", slot + 1, insects) end
     local layered = fix_layered(us)
     local unknown = gear_report(us)
-    L("slot %d clean-up: %d online/social entries cleared, %d charm, %d Kinsect, %d layered fixes; %d unknown items kept",
+    L("slot %d clean-up: %d online/social entries cleared, %d pendant, %d Kinsect, %d layered fixes; %d unknown items kept",
         slot + 1, social, charms, insects, layered, unknown)
 end
 
@@ -853,6 +855,11 @@ local function clean_imported_system()
     if not sc then L("clean-up: no settings data to clean!") return end
     local n = scrub_system(sc)
     L("settings clean-up: %d entries cleared", n)
+    local ok, last = pcall(sc.get_field, sc, "LastUserIndex")
+    if ok and last ~= nil and last ~= TARGET then
+        sc:set_field("LastUserIndex", TARGET)
+        L("settings: last played slot index %s -> %d (the imported hunter's slot)", tostring(last), TARGET)
+    end
 end
 
 local function install_hooks()
@@ -902,13 +909,13 @@ local function install_hooks()
             for i = 0, 2 do
                 local ok, s = pcall(function() return hunter_summary(sdm:call("getUserSaveData", i)) end)
                 state.base[i] = ok and s or { active = false, error = tostring(s) }
-                local beta = ids.snap and ids.snap.slots[i]
-                -- preselect the first base hunter that has a beta hunter to replace
+                local beta = ids.snap and ids.snap.slots[TARGET]
+                -- preselect the first base hunter, if beta slot 1 holds a beta hunter to replace
                 state.pick[i] = (not picked_one) and state.base[i].active and beta ~= nil and beta.active ~= 0
                 if state.pick[i] then picked_one = true end
             end
             state.stage = "choose"
-            set_status("Choose the hunters to import.")
+            set_status("Choose the hunter to import.")
             state.wait = { from = os.clock(), frames = frames }
             L("base game hunters loaded; waiting for your choice")
         end
@@ -1092,11 +1099,11 @@ local function sanitize_slots(reason)
         if ok and us and us:get_field("Active") ~= 0 then
             local okc, nc = pcall(fix_charms, us)
             if okc and nc > 0 then
-                local msg = string.format("slot %d: %d charm references reset to no charm; the beta has no charms (%s)", i + 1, nc, reason)
+                local msg = string.format("slot %d: %d pendant references reset to no pendant; the beta has no pendants (%s)", i + 1, nc, reason)
                 guard.fixes[#guard.fixes + 1] = msg
                 L("%s", msg)
             elseif not okc then
-                L("charm check error (slot %d): %s", i + 1, tostring(nc))
+                L("pendant check error (slot %d): %s", i + 1, tostring(nc))
             end
             local okl, nl = pcall(fix_outer_flags, us)
             if okl and nl > 0 then
@@ -1183,7 +1190,7 @@ local function start_import()
         return
     end
     install_hooks()
-    state.chosen, state.skipped, state.base, state.pick = {}, {}, {}, {}
+    state.chosen, state.skipped, state.base, state.pick, state.source = {}, {}, {}, {}, nil
     state.upd_phase, state.upd_slot, state.step_label, state.wait = 0, 0, nil, nil
     clean.slot_done, clean.system_done, clean.log = nil, nil, {}
     rename.done = {}
@@ -1245,11 +1252,35 @@ local function begin_import()
     end
 end
 
--- a base slot can go into the beta slot with the same number only if that holds a beta hunter
+-- any base hunter can be imported; it goes into beta slot 1, which must hold a beta hunter
+-- (that hunter's online IDs are kept)
+local function target_ready()
+    local beta = ids.snap and ids.snap.slots[TARGET]
+    return beta ~= nil and beta.active ~= 0
+end
+
 local function importable(i)
     local b = state.base[i]
-    local beta = ids.snap and ids.snap.slots[i]
-    return b and b.active and beta and beta.active ~= 0
+    return b and b.active and target_ready()
+end
+
+-- The slot writer saves beta slot N from entry N of the loaded hunter list. To put base hunter
+-- src into beta slot dst, the two entries trade places; only dst is written, so the hunter that
+-- moves to src is never saved.
+local function move_hunter(src, dst)
+    local sdm = sdk.get_managed_singleton("app.SaveDataManager")
+    local usd = sdm:get_field("_UserSaveData")
+    local arr = usd and usd:get_field("_Data")
+    if not arr then error("the loaded hunters aren't there") end
+    local a, b = arr[src], arr[dst]
+    if not a or not b then error("a hunter slot isn't loaded") end
+    arr[dst] = a
+    arr[src] = b
+    local now = sdm:call("getUserSaveData", dst)
+    if not now or now:get_address() ~= a:get_address() then
+        arr[dst], arr[src] = b, a
+        error("the game didn't take the change")
+    end
 end
 
 local function picked_count()
@@ -1265,17 +1296,24 @@ local function confirm_choice()
     if state.stage ~= "choose" then return end
     local rp = rename_problem()
     if rp then set_status("Can't import yet: " .. rp .. ".", "warn") return end
-    local n = 0
-    state.chosen = {}
+    local src
     for i = 0, 2 do
-        if state.pick[i] and importable(i) then state.chosen[i] = true n = n + 1 end
+        if state.pick[i] and importable(i) then src = i break end
     end
-    if n == 0 then set_status("Tick at least one hunter, or press Cancel.", "warn") return end
+    if not src then set_status("Tick a hunter to import, or press Cancel.", "warn") return end
+    if src ~= TARGET then
+        local ok, e = pcall(move_hunter, src, TARGET)
+        if not ok then
+            set_status("Couldn't put that hunter into beta slot 1 (" .. tostring(e) .. ").", "error", "Can't import")
+            L("moving base slot %d into beta slot %d failed: %s", src + 1, TARGET + 1, tostring(e))
+            return
+        end
+    end
+    state.chosen = { [TARGET] = true }
+    state.source = src
     state.stage = "writing"
-    set_status("Writing the chosen hunters...")
-    local list = {}
-    for i = 0, 2 do if state.chosen[i] then list[#list + 1] = tostring(i + 1) end end
-    L("importing base slot(s) %s", table.concat(list, ", "))
+    set_status("Writing your hunter...")
+    L("importing base slot %d into beta slot %d", src + 1, TARGET + 1)
 end
 
 local function cancel_choice()
@@ -1323,13 +1361,13 @@ local function progress_info()
     end
     if st == "choose" then
         if switching_back() then return 0.45, "Switching the game back to the beta's saves" end
-        return 0.50, "Waiting for you to choose the hunters"
+        return 0.50, "Waiting for you to choose the hunter"
     end
     if st == "writing" or st == "cancelling" then
         local s = math.min(state.upd_slot or 0, 2)
         local ph = math.min(state.upd_phase or 0, 4)
         local what = st == "cancelling" and "Cancelling: leaving beta slot %d as it is"
-            or (state.chosen[s] and "Writing your hunter into beta slot %d" or "Keeping beta slot %d as it is")
+            or (state.chosen[s] and "Writing your hunter into beta slot %d" or "Finishing up")
         return 0.50 + 0.45 * (s + ph / 4) / 3, string.format(what, s + 1)
     end
     if st == "restoring" then return 0.95, "Putting your beta saves back from the backup" end
@@ -1348,7 +1386,7 @@ local function account_of(p)
 end
 
 local WORKING = { backup = true, loading = true, writing = true, cancelling = true, restoring = true }
-local STEPS = { "Find your save", "Back up and load", "Choose hunters", "Import" }
+local STEPS = { "Find your save", "Back up and load", "Choose a hunter", "Import" }
 
 -- the step the import is on; 5 = all done
 local function current_step()
@@ -1513,38 +1551,37 @@ end
 
 local function draw_choose_card(now)
     card_begin("choose")
-    card_title(3, "Choose the hunters to import", now)
+    card_title(3, "Choose the hunter to import", now)
     if state.stage ~= "choose" then
         if now < 3 then
             para("Your hunters show up here after step 2.", C.muted)
         else
-            local list = {}
-            for i = 0, 2 do
-                if state.chosen[i] then list[#list + 1] = string.format("slot %d (%s)", i + 1, state.base[i] and state.base[i].name or "?") end
-            end
-            para(#list > 0 and ("Chosen: " .. table.concat(list, ", ") .. ".") or "No hunter was chosen.", C.muted)
+            local src = state.source
+            para(src and string.format("Chosen: slot %d (%s), into beta slot %d.", src + 1,
+                state.base[src] and state.base[src].name or "?", TARGET + 1) or "No hunter was chosen.", C.muted)
         end
         card_end("choose")
         return
     end
-    para("Each hunter goes into the beta slot with the same number and takes over that beta hunter's online IDs. Beta slots you leave unticked keep their hunters.", C.muted)
+    para("Tick the hunter to bring over. It goes into beta slot 1 and takes over the online IDs of the beta hunter there.", C.muted)
     imgui.spacing()
     local e = em()
     imgui.push_style_var(17, Vector2f.new(e * 0.5, e * 0.35)) -- CellPadding
-    if imgui.begin_table("##hunters", 3, 64 + 128 + 24576 + 2097152) then -- RowBg | BordersInnerH | SizingStretchProp | PadOuterX
+    if imgui.begin_table("##hunters", 2, 64 + 128 + 24576 + 2097152) then -- RowBg | BordersInnerH | SizingStretchProp | PadOuterX
         imgui.table_setup_column("Import", 16, e * 3.5)              -- WidthFixed
         imgui.table_setup_column("Your hunter (full game)", 8, 1.0)  -- WidthStretch
-        imgui.table_setup_column("Now in the beta", 8, 1.0)
         imgui.table_headers_row()
         for i = 0, 2 do
             local b = state.base[i]
-            local bh = ids.snap and ids.snap.slots[i] and ids.snap.slots[i].hunter
-            local has_base, has_beta = b and b.active, bh and bh.active
+            local has_base = b and b.active
             imgui.table_next_row()
             imgui.table_next_column()
             if has_base and importable(i) then
                 local c, v = imgui.checkbox("##pick" .. i, state.pick[i] == true)
-                if c then state.pick[i] = v end
+                if c then
+                    for j = 0, 2 do state.pick[j] = false end -- one hunter at a time
+                    state.pick[i] = v
+                end
             end
             imgui.table_next_column()
             if has_base then
@@ -1553,23 +1590,21 @@ local function draw_choose_card(now)
             else
                 imgui.text_colored(string.format("Slot %d: empty", i + 1), C.muted)
             end
-            imgui.table_next_column()
-            if has_beta then
-                imgui.text(string.format("Slot %d: %s", i + 1, bh.name or "?"))
-                local fate = (has_base and state.pick[i]) and "replaced by your hunter" or "stays as it is"
-                imgui.text_colored(string.format("Palico %s, %s played, %s", bh.palico or "?", playtime_text(bh.playtime), fate), C.muted)
-            elseif has_base then
-                imgui.text_colored(string.format("Slot %d: empty", i + 1), C.warn)
-                imgui.text_colored("Create a beta hunter here first to import into it.", C.warn)
-            else
-                imgui.text_colored(string.format("Slot %d: empty", i + 1), C.muted)
-            end
         end
         imgui.end_table()
     end
     imgui.pop_style_var(1)
     imgui.spacing()
-    local cr, vr = imgui.checkbox("Give the imported hunters new names", rename.on)
+    local bh = ids.snap and ids.snap.slots[TARGET] and ids.snap.slots[TARGET].hunter
+    if target_ready() and bh then
+        imgui.text(string.format("Beta slot %d now: %s", TARGET + 1, bh.name or "?"))
+        local fate = picked_count() > 0 and "replaced by your hunter" or "stays as it is"
+        imgui.text_colored(string.format("Palico %s, %s played, %s", bh.palico or "?", playtime_text(bh.playtime), fate), C.muted)
+    else
+        para(string.format("Beta slot %d is empty. Create a hunter in the beta first, then import into it.", TARGET + 1), C.warn)
+    end
+    imgui.spacing()
+    local cr, vr = imgui.checkbox("Give the imported hunter new names", rename.on)
     if cr then rename.on = vr end
     if rename.on then
         imgui.indent(e * 1.6)
@@ -1587,7 +1622,7 @@ local function draw_choose_card(now)
     end
     imgui.spacing()
     local n = picked_count()
-    if button(n > 1 and string.format("Import %d hunters", n) or "Import the ticked hunter", n > 0 and not rename_problem(), true) then
+    if button("Import the ticked hunter", n > 0 and not rename_problem(), true) then
         confirm_choice()
     end
     imgui.same_line()

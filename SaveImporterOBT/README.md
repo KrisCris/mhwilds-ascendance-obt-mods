@@ -5,16 +5,16 @@
 ![Save Importer](images/cover.jpg)
 
 A REFramework Lua mod, with a small REFramework plugin, for the Monster Hunter Wilds "Ascendance"
-open beta (OBT). It copies your hunters from the full game's save into the beta in four steps,
+open beta (OBT). It copies a hunter from the full game's save into the beta in four steps,
 and backs up the beta's saves first.
 
-**Download:** [SaveImporterOBT-v1.0.0.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SaveImporterOBT-v1.0.0)
+**Download:** [SaveImporterOBT-v1.0.1.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SaveImporterOBT-v1.0.1)
 
 ## What it does
 
-- **Copies hunters from the full game.** Each full-game slot you tick goes into the beta slot with
-  the same number. That beta slot must already hold a hunter. Beta slots you leave unticked keep
-  their hunters. You can give the imported hunters new names.
+- **Copies a hunter from the full game.** Tick one full-game hunter, from any slot. It goes into
+  beta slot 1, the beta's only hunter slot, and replaces the beta hunter there, so create a hunter
+  in the beta first. You can give the imported hunter new names.
 - **Keeps the beta's own online IDs.** The imported hunter takes over the beta hunter's IDs, so the
   beta's servers never see the full game's IDs.
 - **Strips the full game's online and social data:** recently met hunters, viewed name cards, the
@@ -63,9 +63,10 @@ Copy the `reframework` folder from the zip into the beta's game folder
 
    ![Step 2: back up and load](images/step2.jpg)
 
-4. **Choose hunters** and **Import.** When it says the import finished, quit and restart the beta.
+4. **Choose a hunter** and **Import.** It goes into beta slot 1. When it says the import finished,
+   quit and restart the beta.
 
-   ![Step 3: choose the hunters](images/step3.jpg)
+   ![Step 3: choose the hunter](images/step3.jpg)
 
 The Steam account number and the hunter and Palico names are blurred in these screenshots.
 
@@ -86,9 +87,15 @@ don't click the window in the meantime.
 `SaveImporterOBT/import.lua` starts with a full description. In short: while the beta's own
 "old save to character slots" converter loads, the mod points the save service at
 `reframework/data/save_import`, so the full-game files are read straight from disk. It holds the
-slot writer until you choose, skips the slots you didn't tick, and edits the loaded data just
-before each write (IDs, names, clean-up). The beta writes the result through its normal save
-path.
+slot writer until you choose, moves the hunter you ticked to where the writer takes beta slot 1
+from, skips the other slots, and edits the loaded data just before the write (IDs, names,
+clean-up). The beta writes the result through its normal save path.
+
+## Changes
+
+- **1.0.1:** imports one hunter, from any full-game slot, into beta slot 1 (the beta has one hunter
+  slot). Before, each ticked slot went into the beta slot with the same number.
+- **1.0.0:** first release.
 
 ## License
 

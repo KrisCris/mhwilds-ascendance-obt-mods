@@ -7,7 +7,7 @@ own folder and works on its own.
 
 | Mod | What it does | Status |
 | --- | --- | --- |
-| [<img src="SmithyUnlockedOBT/images/cover.jpg" width="240" alt="Smithy Unlocked"><br>**Smithy Unlocked**](SmithyUnlockedOBT) | Opens the smithy, which the beta switches off. Forge and upgrade as in the full game; master rank demo gear is free to forge, and everything can be made free. | [v1.0.0](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SmithyUnlockedOBT-v1.0.0) |
+| [<img src="SmithyUnlockedOBT/images/cover.jpg" width="240" alt="Smithy Unlocked"><br>**Smithy Unlocked**](SmithyUnlockedOBT) | Opens the smithy, which the beta switches off, and fixes forging there. Forging is free by default, since the beta has no quests to earn materials with. | [v1.0.1](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SmithyUnlockedOBT-v1.0.1) |
 | [<img src="MapTravelOBT/images/cover.jpg" width="240" alt="Map Travel"><br>**Map Travel**](MapTravelOBT) | Travel from the world map outside a quest, from anywhere, the Grand Hub included. Only the regions that work in the beta are offered. | [v1.0.0](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/MapTravelOBT-v1.0.0) |
 | [<img src="SaveImporterOBT/images/cover.jpg" width="240" alt="Save Importer"><br>**Save Importer**](SaveImporterOBT) | Copies your hunters from the full game's save into the beta, keeping the beta's online IDs. Step 2 can freeze the game for up to two minutes: read its [known issue](SaveImporterOBT#known-issue) first. | [v1.0.0](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SaveImporterOBT-v1.0.0) |
 

@@ -8,7 +8,7 @@ A REFramework Lua mod for the Monster Hunter Wilds "Ascendance" open beta (OBT).
 the smithy off: the smith only says they aren't ready yet. This mod opens the smithy menu after that
 line and fixes what stops forging from working in the beta.
 
-**Download:** [SmithyUnlockedOBT-v1.0.0.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SmithyUnlockedOBT-v1.0.0)
+**Download:** [SmithyUnlockedOBT-v1.0.1.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SmithyUnlockedOBT-v1.0.1)
 
 ## Features
 
@@ -23,8 +23,9 @@ line and fixes what stops forging from working in the beta.
   hunter imported from the full game doesn't have them. This option gives each one a free recipe.
   Each demo weapon is at the end of the first row of its weapon tree; the armor is on the master
   rank tab.
-- **Everything at the smithy is free** (off by default). Weapons, armor, Palico gear, kinsects and
-  armor upgrades need no materials and cost no zenny. Recipes still unlock as usual.
+- **Everything at the smithy is free** (on by default). The beta has no quests to earn materials
+  with, so weapons, armor, Palico gear, kinsects and armor upgrades need no materials and cost no
+  zenny. Recipes still unlock as usual. Turning it off puts the costs back.
 
 ![The smithy menu with English labels](images/smith-menu.jpg)
 
@@ -50,7 +51,8 @@ The zip holds `reframework/autorun/SmithyUnlockedOBT.lua` and the
 2. To change the options, open the REFramework menu (**Insert** by default) → **Script Generated UI**
    → **Smithy Unlocked (Ascendance OBT)**.
 
-Your choices are saved in `reframework/data/SmithyUnlockedOBT/settings.json`.
+Your choices are saved in `reframework/data/SmithyUnlockedOBT/settings.json`. If you changed a
+setting in v1.0.0, that saved file keeps "Everything at the smithy is free" off until you tick it.
 
 ## Notes
 

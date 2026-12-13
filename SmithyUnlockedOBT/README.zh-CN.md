@@ -7,7 +7,7 @@
 这是一个用于《怪物猎人 荒野》"Ascendance" 公开测试版（OBT）的 REFramework Lua 模组。测试版关闭了铁匠铺：
 工匠只会说还没准备好。本模组在这句台词之后打开工匠菜单，并修好测试版里妨碍生产装备的问题。
 
-**下载：** [SmithyUnlockedOBT-v1.0.0.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SmithyUnlockedOBT-v1.0.0)
+**下载：** [SmithyUnlockedOBT-v1.0.1.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SmithyUnlockedOBT-v1.0.1)
 
 ## 功能
 
@@ -19,8 +19,8 @@
 - **大师级演示装备免费生产**（默认开启）。测试版里的大师级演示武器（每种武器一把）和 EX 防具（五套）
   没有生产配方，谁都做不出来，从正式版导入的猎人也没有它们。这个选项给每一件都加上免费配方。
   每把演示武器在它所属派生树第一行的末尾；防具在"大师"标签页里。
-- **铁匠铺全部免费**（默认关闭）。武器、防具、随从装备、猎虫和防具强化都不需要素材，也不花钱。
-  配方的解锁条件不变。
+- **铁匠铺全部免费**（默认开启）。测试版没有任务可以收集素材，所以武器、防具、随从装备、猎虫和防具强化
+  都不需要素材，也不花钱。配方的解锁条件不变。关闭这个选项就会恢复原来的消耗。
 
 ![带英文标注的工匠菜单](images/smith-menu.jpg)
 
@@ -44,7 +44,8 @@
 2. 要修改选项，打开 REFramework 菜单（默认按 **Insert**）→ **Script Generated UI** →
    **Smithy Unlocked (Ascendance OBT)**。
 
-设置保存在 `reframework/data/SmithyUnlockedOBT/settings.json`。
+设置保存在 `reframework/data/SmithyUnlockedOBT/settings.json`。如果你在 v1.0.0 里改过设置，
+这个保存的文件会让"Everything at the smithy is free"保持关闭，直到你勾选它。
 
 ## 说明
 

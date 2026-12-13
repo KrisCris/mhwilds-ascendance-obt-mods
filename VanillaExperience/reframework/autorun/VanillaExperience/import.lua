@@ -1,4 +1,5 @@
--- BetaSaveImport.lua  (REFramework Lua mod for the Monster Hunter Wilds DLC beta)
+-- VanillaExperience/import.lua: the "Import a save" page of Vanilla Experience
+-- (REFramework Lua mod for the Monster Hunter Wilds DLC beta). Loaded by VanillaExperience.lua.
 --
 -- Imports a base-game save (system settings + hunters) into the beta, using the beta's own
 -- "old save -> per-character slots" converter (app.SaveDataManager.cFlow_LoadAndSplitUserCharSlot).
@@ -13,8 +14,8 @@
 --     files are read straight from disk. Writing goes back through the normal Steam path, and the
 --     game stamps the beta verification fields itself when it writes.
 --
--- Usage: at the beta's title screen, open the REFramework menu, then "Base Save Import (beta)" ->
--- "Open the import window". The window walks through four steps:
+-- Usage: at the beta's title screen, open the REFramework menu, then "Vanilla Experience" ->
+-- "Open the window" -> "Import a save". The page walks through four steps:
 --   1. Find your save: "Choose folder..." opens a Windows folder picker at the base game's save
 --      folder (Steam\userdata\<id>\2246340\remote\win64_save). The mod checks that
 --      data00-1.bin (settings) and data001Slot.bin (hunters) are there and copies them to
@@ -86,7 +87,7 @@ local function L(fmt, ...)
     s = os.date("[%H:%M:%S] ") .. (ok and s or tostring(fmt))
     state.log[#state.log + 1] = s
     if #state.log > 40 then table.remove(state.log, 1) end
-    log.info("[BetaSaveImport] " .. s)
+    log.info("[VanillaExperience] " .. s)
 end
 
 -- the status shown in the window; tone (info / ok / warn / error) and title colour and head it
@@ -648,6 +649,47 @@ local function fix_layered(us)
     return n
 end
 
+-- Layered armor ownership. cEquipParam._OuterArmorFlags holds one bit per armor piece and gender,
+-- at gender * (series count * 5) + series * 5 + part (cEquipParam.getOuterArmorFlagIndex). The beta
+-- has more armor series than the base game (497 against 241), so its female block starts later: a
+-- base save's female bits land where the beta keeps male bits for its new series, and a female
+-- hunter's layered armor from the base game all reads as not owned (the armor itself and its
+-- "crafted" flags are fine). This moves those bits to the beta's place; returns how many moved.
+-- A bit stays put when the hunter also made the male armor the beta reads there, because then the
+-- beta set that bit itself. Once moved, nothing is left in the old place, so running it again
+-- changes nothing.
+local BASE_ARMOR_SERIES = 241       -- app.ArmorDef.SERIES.MAX in the base game
+local m_outer_index = sdk.find_type_definition("app.savedata.cEquipParam"):get_method("getOuterArmorFlagIndex(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)")
+local m_armor_flag = sdk.find_type_definition("app.ArmorUtil"):get_method("getArmorFlag(app.savedata.cArmorFlagParam, app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES)")
+
+local function fix_outer_flags(us)
+    local eq = us:get_field("_Equip")
+    local bits = eq and eq:get_field("_OuterArmorFlags")
+    if not bits then return 0 end
+    local new0 = m_outer_index:call(eq, 0, 0, 1)     -- female helm of series 0, where the beta keeps it
+    local old0 = BASE_ARMOR_SERIES * 5                -- the same bit in the base game's layout
+    if not new0 or new0 <= old0 or new0 + old0 > bits:call("getMaxElement") then return 0 end
+    local male = eq:get_field("_ArmorMaleFlagParam")
+    local made = male and male:get_field("_ArmorCreatedParam")
+    local beta_series = new0 // 5
+    local moved = 0
+    for s = 0, BASE_ARMOR_SERIES - 1 do
+        for p = 0, 4 do
+            local old = old0 + s * 5 + p
+            if bits:call("isOn(System.Int32)", old) then
+                local ms = BASE_ARMOR_SERIES + s    -- the male armor the beta reads at this bit
+                local own = ms < beta_series and made and m_armor_flag:call(nil, made, p, ms)
+                if not own then
+                    bits:call("on(System.Int32)", new0 + s * 5 + p)
+                    bits:call("off(System.Int32)", old)
+                    moved = moved + 1
+                end
+            end
+        end
+    end
+    return moved
+end
+
 -- read-only: list gear, items and decorations the beta doesn't know
 local function gear_report(us)
     local G = gear_lookups()
@@ -1019,6 +1061,9 @@ end
 -- After every save load this resets such outfits to the default look (the change is written
 -- on the game's next save). As a last resort, it also stops duplicateEquipPrefab from running
 -- on an unresolvable outfit, so the game doesn't dereference null.
+--
+-- It also moves a female hunter's layered armor flags from the base game's layout to the beta's
+-- (see fix_outer_flags), so layered armor made in the base game shows as owned.
 ---------------------------------------------------------------------------------------------
 local guard = { fixes = {}, skipped = 0, skip_ret = false }
 
@@ -1052,6 +1097,14 @@ local function sanitize_slots(reason)
                 L("%s", msg)
             elseif not okc then
                 L("charm check error (slot %d): %s", i + 1, tostring(nc))
+            end
+            local okl, nl = pcall(fix_outer_flags, us)
+            if okl and nl > 0 then
+                local msg = string.format("slot %d: %d female layered armor pieces moved to the beta's layout, so they show as owned again (%s)", i + 1, nl, reason)
+                guard.fixes[#guard.fixes + 1] = msg
+                L("%s", msg)
+            elseif not okl then
+                L("layered armor check error (slot %d): %s", i + 1, tostring(nl))
             end
             local sk = us:get_field("_CharacterEdit_Seikret")
             local eq = sk and sk:get_field("Equip")
@@ -1283,36 +1336,19 @@ local function progress_info()
     return nil
 end
 
-local ui = { open = false, card_h = {}, wrap = {}, wrap_n = 0, err = nil }
+local U = require("VanillaExperience.ui")
+local C, TONE, em = U.C, U.TONE, U.em
+local para, heading, right_tag, button = U.para, U.heading, U.right_tag, U.button
+local card_begin, card_end = U.card_begin, U.card_end
+local ui = { err = nil }
 
--- colours, 0xAABBGGRR
-local C = {
-    text = 0xFFF2EEEC, muted = 0xFFB4AAA4,
-    accent = 0xFFC2782E, accent_hi = 0xFFD98E40, accent_lo = 0xFFA86424,
-    ok = 0xFF7ED67A, warn = 0xFF4FC4F2, err = 0xFF6E6EF2,
-    card = 0xFF2E2925, card_border = 0xFF4A423C,
-    step_now = 0xFFC2782E, step_done = 0xFF3F6B37, step_next = 0xFF3A3632,
-    ok_bg = 0xFF2C4A2A, warn_bg = 0xFF1E3E52, err_bg = 0xFF2A2A5A,
-}
-local TONE = {
-    ok = { bg = C.ok_bg, fg = C.ok, title = "Done" },
-    warn = { bg = C.warn_bg, fg = C.warn, title = "Please note" },
-    error = { bg = C.err_bg, fg = C.err, title = "Something went wrong" },
-}
-
--- window-wide look (ImGuiCol / ImGuiStyleVar indices)
-local WINDOW_COLORS = {
-    { 0, C.text }, { 2, 0xF51C1816 }, { 10, 0xFF28221E }, { 11, 0xFF342C26 },
-    { 7, 0xFF3F3732 }, { 8, 0xFF4E443E }, { 9, 0xFF5A4E46 }, { 18, 0xFFFFBE78 },
-    { 21, 0xFF4A403A }, { 22, 0xFF5C5048 }, { 23, 0xFF6A5C54 },
-    { 24, 0xFF3A322D }, { 25, 0xFF4A403A }, { 26, 0xFF5A4E46 },
-    { 45, 0xFF342D28 }, { 47, 0xFF3A342F }, { 48, 0x00000000 }, { 49, 0x08FFFFFF },
-}
+-- the Steam account number in a Steam\userdata\<account>\... path
+local function account_of(p)
+    return p and tostring(p):match("[Uu][Ss][Ee][Rr][Dd][Aa][Tt][Aa][\\/](%d+)[\\/]") or nil
+end
 
 local WORKING = { backup = true, loading = true, writing = true, cancelling = true, restoring = true }
 local STEPS = { "Find your save", "Back up and load", "Choose hunters", "Import" }
-
-local function em() return imgui.get_default_font_size() end
 
 -- the step the import is on; 5 = all done
 local function current_step()
@@ -1322,95 +1358,6 @@ local function current_step()
     if st == "backup" or st == "loading" then return 2 end
     if state.finished then return 5 end
     return source_ready() and 2 or 1
-end
-
--- text split into lines no wider than width (pixels); a long folder path breaks after a separator
-local function wrap_lines(text, width)
-    local key = text .. "\0" .. math.floor(width)
-    local hit = ui.wrap[key]
-    if hit then return hit end
-    local function fits(s) return imgui.calc_text_size(s).x <= width end
-    local lines, line = {}, ""
-    for word in text:gmatch("%S+") do
-        local try = line == "" and word or (line .. " " .. word)
-        if fits(try) then
-            line = try
-        else
-            if line ~= "" then lines[#lines + 1] = line end
-            line = word
-            while not fits(line) do
-                local cut = nil
-                for i = #line - 1, 1, -1 do
-                    local ch = line:sub(i, i)
-                    if (ch == "\\" or ch == "/") and fits(line:sub(1, i)) then cut = i break end
-                end
-                if not cut then break end
-                lines[#lines + 1] = line:sub(1, cut)
-                line = line:sub(cut + 1)
-            end
-        end
-    end
-    if line ~= "" then lines[#lines + 1] = line end
-    if ui.wrap_n > 300 then ui.wrap, ui.wrap_n = {}, 0 end
-    ui.wrap[key], ui.wrap_n = lines, ui.wrap_n + 1
-    return lines
-end
-
--- a wrapped paragraph that fits the current window or card
-local function para(text, color)
-    local w = imgui.get_window_size().x - imgui.get_cursor_pos().x - em() * 1.2
-    for _, line in ipairs(wrap_lines(text, math.max(w, em() * 8))) do
-        if color then imgui.text_colored(line, color) else imgui.text(line) end
-    end
-end
-
-local function heading(text, color, scale)
-    local ok = pcall(imgui.push_font_size, em() * (scale or 1.2))
-    imgui.text_colored(text, color or C.text)
-    if ok then imgui.pop_font_size() end
-end
-
--- text at the right edge of the current line
-local function right_tag(text, color)
-    imgui.same_line()
-    local p = imgui.get_cursor_pos()
-    local x = imgui.get_window_size().x - imgui.calc_text_size(text).x - em() * 1.0
-    if x > p.x then imgui.set_cursor_pos(Vector2f.new(x, p.y)) end
-    imgui.text_colored(text, color)
-end
-
--- a button; primary ones are filled with the accent colour. Returns true when pressed and enabled.
-local function button(label, enabled, primary)
-    if not enabled then imgui.begin_disabled(true) end
-    if primary then
-        imgui.push_style_color(21, C.accent)
-        imgui.push_style_color(22, C.accent_hi)
-        imgui.push_style_color(23, C.accent_lo)
-    end
-    imgui.push_style_var(11, Vector2f.new(em() * 0.9, em() * 0.4)) -- FramePadding
-    local pressed = imgui.button(label)
-    imgui.pop_style_var(1)
-    if primary then imgui.pop_style_color(3) end
-    if not enabled then imgui.end_disabled() end
-    return pressed and enabled
-end
-
--- a card: a rounded, filled box as wide as the window. Its height is what its content needed
--- on the previous frame.
-local function card_begin(id, bg, border)
-    local e = em()
-    imgui.push_style_color(3, bg or C.card)                    -- ChildBg
-    imgui.push_style_color(5, border or C.card_border)         -- Border
-    imgui.push_style_var(7, e * 0.5)                           -- ChildRounding
-    imgui.push_style_var(2, Vector2f.new(e * 0.9, e * 0.7))    -- WindowPadding
-    imgui.begin_child_window("##card_" .. id, Vector2f.new(0, ui.card_h[id] or e * 3), true, 8 + 16) -- no scrolling
-    imgui.pop_style_var(2)
-    imgui.pop_style_color(2)
-end
-
-local function card_end(id)
-    ui.card_h[id] = imgui.get_cursor_pos().y + em() * 0.45
-    imgui.end_child_window()
 end
 
 local function card_title(n, title, now)
@@ -1480,8 +1427,17 @@ local function draw_source_card(now)
         if source.folder then
             imgui.text_colored("Folder:", C.muted)
             imgui.same_line()
-            para(shown_path(source.folder))
-            if imgui.is_item_hovered() then imgui.set_tooltip(source.folder) end
+            para(source.folder)
+            -- whose save this is: the Steam account folder of the source against the one that plays the beta
+            local mine = account_of(source.folder)
+            local beta = helper.info and account_of(helper.info.beta_saves)
+            if mine and beta then
+                if mine == beta then
+                    para("Steam account " .. mine .. ": the account that plays this beta.", C.ok)
+                else
+                    para("Steam account " .. mine .. ": not the account that plays this beta (" .. beta .. "). Check that this is the save you want.", C.warn)
+                end
+            end
         end
         if source.checked and source.files and imgui.begin_table("##files", 4, 8192) then -- SizingFixedFit
             for _, f in ipairs(source.files) do
@@ -1665,47 +1621,29 @@ local function draw_window_contents()
     draw_details()
 end
 
-re.on_frame(function()
-    if not ui.open then return end
-    -- with the REFramework menu closed, stay up only while the import is working
-    if not (reframework:is_drawing_ui() or WORKING[state.stage]) then return end
-    local e = em()
-    local ds = imgui.get_display_size()
-    imgui.set_next_window_pos(Vector2f.new(ds.x * 0.5, ds.y * 0.5), 4, Vector2f.new(0.5, 0.5)) -- FirstUseEver, centred
-    imgui.set_next_window_size(Vector2f.new(math.min(e * 40, ds.x * 0.9), math.min(e * 38, ds.y * 0.85)), 4)
-    for _, c in ipairs(WINDOW_COLORS) do imgui.push_style_color(c[1], c[2]) end
-    imgui.push_style_var(3, e * 0.5)                         -- WindowRounding
-    imgui.push_style_var(2, Vector2f.new(e * 1.0, e * 0.8))  -- WindowPadding
-    imgui.push_style_var(12, e * 0.3)                        -- FrameRounding
-    imgui.push_style_var(14, Vector2f.new(e * 0.5, e * 0.4)) -- ItemSpacing
-    local still_open = imgui.begin_window("Base Save Import (beta)##BetaSaveImportWindow", true, 32) -- NoCollapse
-    local ok, err = pcall(draw_window_contents)
-    if not ok and ui.err ~= tostring(err) then
-        ui.err = tostring(err)
-        L("window error: %s", ui.err)
-    end
-    imgui.end_window()
-    imgui.pop_style_var(4)
-    imgui.pop_style_color(#WINDOW_COLORS)
-    if still_open == false then ui.open = false end
-end)
-
-re.on_draw_ui(function()
-    if not imgui.tree_node("Base Save Import (beta)") then return end
-    imgui.text("Copies a hunter from your Monster Hunter Wilds save into this beta.")
-    if imgui.button(ui.open and "Close the import window" or "Open the import window") then ui.open = not ui.open end
-    if state.stage ~= "idle" then
-        imgui.same_line()
-        imgui.text_colored("Import in progress", C.warn)
-    end
-    imgui.text_colored(string.format("Content guard: %d save fixes, %d blocked builds", #guard.fixes, guard.skipped), C.muted)
-    imgui.tree_pop()
-end)
-
--- console access for testing
-_G.BetaSaveImport = { start = start_import, begin = begin_import, confirm = confirm_choice, cancel = cancel_choice,
-                      state = state, guard = guard, sanitize = sanitize_slots, seikret_type_ok = seikret_type_ok,
-                      ids = ids, snapshot_ids = snapshot_ids, rename = rename, helper = helper, source = source,
-                      helper_send = helper_send, take_source = take_source, clean = clean, fix_charms = fix_charms,
-                      fix_insects = fix_insects, fix_layered = fix_layered, gear_report = gear_report,
-                      scrub_slot = scrub_slot, scrub_system = scrub_system, charm_ok = charm_ok, ui = ui }
+local M = {
+    title = "Import a save",
+    state = state, guard = guard, ui = ui,
+    -- keep the window up while the import is working, even with the REFramework menu closed
+    working = function() return WORKING[state.stage] == true end,
+    draw = function()
+        local ok, err = pcall(draw_window_contents)
+        if not ok and ui.err ~= tostring(err) then
+            ui.err = tostring(err)
+            L("window error: %s", ui.err)
+        end
+    end,
+    -- one line for the REFramework menu
+    summary = function()
+        if state.stage ~= "idle" then return "Import in progress", C.warn end
+        return string.format("Content guard: %d save fixes, %d blocked builds", #guard.fixes, guard.skipped), C.muted
+    end,
+    -- console access for testing
+    start = start_import, begin = begin_import, confirm = confirm_choice, cancel = cancel_choice,
+    sanitize = sanitize_slots, seikret_type_ok = seikret_type_ok,
+    ids = ids, snapshot_ids = snapshot_ids, rename = rename, helper = helper, source = source,
+    helper_send = helper_send, take_source = take_source, clean = clean, fix_charms = fix_charms,
+    fix_insects = fix_insects, fix_layered = fix_layered, gear_report = gear_report,
+    scrub_slot = scrub_slot, scrub_system = scrub_system, charm_ok = charm_ok,
+}
+return M

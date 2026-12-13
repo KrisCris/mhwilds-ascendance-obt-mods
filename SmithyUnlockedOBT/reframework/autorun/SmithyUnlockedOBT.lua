@@ -4,12 +4,15 @@
 -- smith's menu opens after their beta line, weapon tree slots the beta has no weapon for are
 -- hidden, the forging cutscene the beta can't load is skipped, and the facility menu no longer
 -- covers the forge screen. By default the beta's master rank demo gear and all forging are free,
--- since the beta has no quests to earn materials with; both can be turned off in the menu. See
--- SmithyUnlockedOBT/unlock.lua and SmithyUnlockedOBT/forge.lua.
+-- since the beta has no quests to earn materials with; both can be turned off in the menu. A hunter
+-- started in the beta gets the full game's story progress, which the smithy waits for, when the smith
+-- is first talked to, and every layered armor piece the game has (not paid DLC) is unlocked. See
+-- SmithyUnlockedOBT/unlock.lua, forge.lua, progress.lua and layered.lua.
 --
 -- Settings: REFramework menu -> "Smithy Unlocked (Ascendance OBT)". They are kept in
--- reframework/data/SmithyUnlockedOBT/settings.json. Everything is in memory only: turning the
--- smithy off, or resetting scripts, puts the beta's own values back.
+-- reframework/data/SmithyUnlockedOBT/settings.json. Everything else is in memory only: turning the
+-- smithy off, or resetting scripts, puts the beta's own values back. Only that progress becomes part
+-- of the hunter's save, once the game saves.
 
 local smithy = require("SmithyUnlockedOBT.unlock")
 

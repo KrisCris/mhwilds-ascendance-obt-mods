@@ -12,12 +12,31 @@
 -- full game doesn't have them. With this on, each demo weapon gets a free recipe and an empty
 -- slot at the end of its weapon tree's first row with room (it's forged directly, not upgraded),
 -- and each demo armor piece gets a free recipe, so it shows on the forge's master rank tab. Their
--- price is set to 0.
+-- price is set to 0. The beta's master rank Palico gear (six series, each with a weapon and two
+-- armor pieces) has no recipes either, so the Palico forge's master rank tab is empty; each piece
+-- gets a free recipe there too. So does every low and high rank weapon that has data but no
+-- recipe and no tree slot (six per weapon type), the same way as the demo weapons.
+--
+-- Hidden gear (optional, with the demo gear): the beta ships the models of gear it has no data
+-- for: an EX armor set (model 140, sub 10), eight kinsects (models 30002, 30012, 30030-30035) and
+-- recolors of the starter insect glaive and bow (model 100106). Each gets a data row copied from
+-- a similar piece (so it borrows that piece's name and stats) under an id the beta leaves free:
+-- armor series ID_388 (after the EX series 383-387), kinsect ids 30-37, weapon ids Rod_452 and
+-- Bow_451. The demo gear code then gives the armor and weapons free recipes (the weapons get a
+-- weapon tree slot like the demo weapons); the kinsects get free recipes here.
 --
 -- Free forging (optional): every smithy recipe (weapons, armor, Palico gear, kinsects, armor
 -- special upgrades) loses its materials, and what the smithy charges becomes 0: weapon prices
--- (app.user_data.WeaponData.cData._Price), armor and Palico gear series prices, and armor
--- upgrade costs. A recipe's unlock conditions stay as they are.
+-- (app.user_data.WeaponData.cData._Price), armor and Palico gear series prices, kinsect prices,
+-- and armor upgrade costs. Unlock conditions are a separate option (below).
+--
+-- Unlocked recipes (optional): a recipe can wait for a key item, a hunted monster, a story
+-- mission, a hunter rank or a time rank (the forge shows a padlock and "?????z"). With this on,
+-- every weapon, armor, Palico gear and kinsect recipe has none of these: each condition's stored
+-- id is set to 0, the value the game's own unconditional recipes use. Some weapons that are forged
+-- directly hang off another weapon on the tree (a dotted line), and the forge offers them only
+-- once that weapon has been forged (app.EquipDef.WeaponRecipeInfo.isCreatedPreWeapon); with this
+-- on, that check passes for weapons forged directly. Upgrades still need the weapon they upgrade.
 --
 -- All of it changes game data in memory only and keeps the original values to put back.
 
@@ -35,10 +54,11 @@ local m_info_ctor = sdk.find_type_definition("app.EquipDef.WeaponRecipeInfo")
     :get_method(".ctor(app.user_data.WeaponTree.cWeaponTree, app.WeaponDef.TYPE, System.Boolean)")
 
 -- what this module changed, to put back
-local st = { eds = nil, hidden = {}, gear = nil, free = nil }
+local st = { eds = nil, hidden = {}, gear = nil, free = nil, unlock = nil }
 -- hidden: list of { node, id }
 -- gear: { fields = { {obj, field, orig} }, weapons = n, armor = n }
 -- free: { fields = { {obj, field, orig} }, recipes = n, prices = n }
+-- unlock: { fields = { {obj, field, orig} }, recipes = n }
 
 local function equip_data()
     local vdm = sdk.get_managed_singleton("app.VariousDataManager")
@@ -131,7 +151,7 @@ local function free_recipe_from(tmpl, no)
     r:set_field("_Item", sdk.create_managed_array("app.ItemDef.ID_Fixed", 4):add_ref())
     r:set_field("<Item>k__BackingField", sdk.create_managed_array("app.ItemDef.ID", 4):add_ref())
     r:set_field("_ItemNum", sdk.create_managed_array("System.UInt32", 4):add_ref())
-    r:set_field("_RecipeNo", no)
+    if no then r:set_field("_RecipeNo", no) end
     r:set_field("_KeyItemId", 0)
     r:set_field("_KeyEnemyId", 0)
     r:set_field("_KeyStoryNo", 0)
@@ -139,15 +159,16 @@ local function free_recipe_from(tmpl, no)
     return r
 end
 
--- replaces a recipe table's rows with its old rows plus extra ones
-local function add_rows(tbl, extra)
+-- replaces a data table's rows with its old rows plus extra ones; rows get _Index by position
+-- unless keep_index is set (rows that carry an index of their own)
+local function add_rows(tbl, extra, keep_index)
     local old = tbl:get_field("_Values")
     local n = old and old:get_size() or 0
     local arr = sdk.create_managed_array("ace.user_data.ExcelUserData.cData", n + #extra):add_ref()
     for i = 0, n - 1 do arr[i] = old:get_element(i) end
     for i, r in ipairs(extra) do
-        r:set_field("_Index", n + i - 1)
-        r:call("onLoad")
+        if not keep_index then r:set_field("_Index", n + i - 1) end
+        pcall(r.call, r, "onLoad")
         arr[n + i - 1] = r
     end
     remember(tbl, "_Values")
@@ -218,13 +239,205 @@ local function make_root(node, list)
     end
 end
 
+---------------------------------------------------------------------------------------------
+-- Hidden gear
+
+local HIDDEN_SERIES = "ID_388"                         -- app.ArmorDef.SERIES, after the EX series
+local HIDDEN_ARMOR = { model = 140, sub = 10 }
+local HIDDEN_KINSECTS = {                               -- app.WeaponDef.RodInsectID, model
+    { "RodInsectID_030", 30002 }, { "RodInsectID_031", 30012 }, { "RodInsectID_032", 30030 },
+    { "RodInsectID_033", 30031 }, { "RodInsectID_034", 30032 }, { "RodInsectID_035", 30033 },
+    { "RodInsectID_036", 30034 }, { "RodInsectID_037", 30035 } }
+local HIDDEN_WEAPONS = {                                -- type, free id, model of the copied weapon, model
+    { "Rod", "Rod_452", 2, 100106 }, { "Bow", "Bow_451", 0, 100106 } }
+
+local function enum_of(type_name, name)
+    local td = sdk.find_type_definition(type_name)
+    local f = td and td:get_field(name)
+    return f and f:get_data(nil)
+end
+
+local function setting()
+    local vdm = sdk.get_managed_singleton("app.VariousDataManager")
+    return vdm and vdm:get_field("_Setting")
+end
+
+-- the game's lookup tables for armor, weapons and kinsects, built from their data tables
+local function rebuild_indexes(eds)
+    local s = setting()
+    if not s or not sdk.is_managed_object(eds) then return end
+    pcall(eds.call, eds, "createArmorDataIndex", s)
+    pcall(eds.call, eds, "createArmorSeriesSameModelTable")
+    pcall(eds.call, eds, "createWeaponDataIndex", s)
+    pcall(eds.call, eds, "createRodInsectDataIndex", s)
+end
+
+-- a fresh serializable value holder (a copied row must not share the original's)
+local function serial_like(src, value)
+    local td = src:get_type_definition()
+    if td:is_value_type() then src:set_field("_Value", value) return src end
+    local n = sdk.create_instance(td:get_full_name(), true)
+    n:add_ref()
+    n:set_field("_Value", value)
+    return n
+end
+
+local function data_rows(tbl)
+    local out = {}
+    for i = 0, (tbl and tbl:call("getDataNum") or 0) - 1 do out[#out + 1] = tbl:call("getDataByIndex", i) end
+    return out
+end
+
+local function clone(r)
+    local c = r:call("MemberwiseClone")
+    if c then c:add_ref() end
+    return c
+end
+
+-- model 140 as series ID_388: a copy of the first EX series and its five pieces
+local function add_hidden_armor(eds)
+    local hash = enum_of("app.ArmorDef.SERIES_Fixed", HIDDEN_SERIES)
+    local sd, ad = eds:get_field("_ArmorSeriesData_MR"), eds:get_field("_ArmorData_MR")
+    local srows, arows = data_rows(sd), data_rows(ad)
+    if not hash or #srows == 0 or #arows == 0 then return 0 end
+    for _, s in ipairs(srows) do
+        if value_of(s:get_field("_Series")) == hash then return 0 end        -- already there
+    end
+    local tmpl = srows[1]
+    local tmpl_hash = value_of(tmpl:get_field("_Series"))
+    local s = clone(tmpl)
+    if not s then return 0 end
+    s:set_field("_Series", serial_like(s:get_field("_Series"), hash))
+    s:set_field("_ModId", HIDDEN_ARMOR.model)
+    s:set_field("_ModSubMaleId", HIDDEN_ARMOR.sub)
+    s:set_field("_ModSubFemaleId", HIDDEN_ARMOR.sub)
+    s:set_field("_SortId", srows[#srows]:get_field("_SortId") + 1)
+    s:set_field("_Index", srows[#srows]:get_field("_Index") + 1)
+    local parts = {}
+    local idx, dv = arows[#arows]:get_field("_Index"), arows[#arows]:get_field("_DataValue")
+    for _, a in ipairs(arows) do
+        if value_of(a:get_field("_Series")) == tmpl_hash then
+            local c = clone(a)
+            if c then
+                c:set_field("_Series", serial_like(c:get_field("_Series"), hash))
+                c:set_field("_PartsType", serial_like(c:get_field("_PartsType"), value_of(a:get_field("_PartsType"))))
+                idx, dv = idx + 1, dv + 1
+                c:set_field("_Index", idx)
+                c:set_field("_DataValue", dv)
+                parts[#parts + 1] = c
+            end
+        end
+    end
+    if #parts == 0 then return 0 end
+    add_rows(sd, { s }, true)
+    add_rows(ad, parts, true)
+    return #parts
+end
+
+-- the eight kinsects: copies of the first kinsect, each with a free recipe
+local function add_hidden_kinsects(eds)
+    local kd, kr = eds:get_field("_RodInsectData"), eds:get_field("_RodInsectRecipeData")
+    local krows, rrows = data_rows(kd), data_rows(kr)
+    if #krows == 0 or #rrows == 0 then return 0 end
+    local have, idx, sort = {}, 0, 0
+    for _, k in ipairs(krows) do
+        have[k:get_field("<Id>k__BackingField")] = true
+        idx, sort = math.max(idx, k:get_field("_Index")), math.max(sort, k:get_field("_SortID"))
+    end
+    local tmpl, rtmpl = krows[1], rrows[1]
+    local rows, recipes = {}, {}
+    for _, h in ipairs(HIDDEN_KINSECTS) do
+        local id = enum_of("app.WeaponDef.RodInsectID", h[1])
+        local fixed = enum_of("app.WeaponDef.RodInsectID_Fixed", h[1])
+        if id and fixed and not have[id] then
+            local k, r = clone(tmpl), clone(rtmpl)
+            if k and r then
+                idx, sort = idx + 1, sort + 1
+                k:set_field("<Id>k__BackingField", id)
+                k:set_field("_Id", serial_like(k:get_field("_Id"), fixed))
+                k:set_field("_ModelID", h[2])
+                k:set_field("_Index", idx)
+                k:set_field("_SortID", sort)
+                k:set_field("_Price", 0)
+                r:set_field("<ID>k__BackingField", id)
+                r:set_field("_ID", fixed)
+                r:set_field("<PrevID>k__BackingField", -1)
+                r:set_field("_PrevID", enum_of("app.WeaponDef.RodInsectID_Fixed", "INVALID"))
+                r:set_field("_ItemId", sdk.create_managed_array("app.ItemDef.ID_Fixed", 4):add_ref())
+                r:set_field("<ItemId>k__BackingField", sdk.create_managed_array("app.ItemDef.ID", 4):add_ref())
+                r:set_field("_ItemNum", sdk.create_managed_array("System.UInt32", 4):add_ref())
+                r:set_field("_Index", idx)
+                rows[#rows + 1], recipes[#recipes + 1] = k, r
+            end
+        end
+    end
+    if #rows == 0 then return 0 end
+    add_rows(kd, rows, true)
+    add_rows(kr, recipes, true)
+    return #rows
+end
+
+-- the two recolors: copies of the last weapon of the starter line, on the master rank table
+local function add_hidden_weapons(eds)
+    local n = 0
+    for _, h in ipairs(HIDDEN_WEAPONS) do
+        local name, idname, from, model = h[1], h[2], h[3], h[4]
+        local fixed = enum_of("app.WeaponDef." .. name .. "Id_Fixed", idname)
+        local base, mr = eds:get_field("_Weapon" .. name), eds:get_field("_Weapon" .. name .. "_MR")
+        local mrows = data_rows(mr)
+        local src, taken = nil, false
+        for _, r in ipairs(mrows) do if r:get_field("_" .. name) == fixed then taken = true end end
+        for _, r in ipairs(data_rows(base)) do
+            if r:get_field("_ModelId") == from and (not src or r:get_field("_SortId") > src:get_field("_SortId")) then src = r end
+        end
+        if fixed and src and #mrows > 0 and not taken then
+            local w = clone(src)
+            if w then
+                w:set_field("_" .. name, fixed)
+                w:set_field("_ModelId", model)
+                w:set_field("_CustomModelId", 0)
+                w:set_field("_Index", mrows[#mrows]:get_field("_Index") + 1)
+                w:set_field("_SortId", 10000)
+                add_rows(mr, { w }, true)
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+local function add_hidden_gear(eds)
+    local h = { armor = add_hidden_armor(eds), kinsects = add_hidden_kinsects(eds), weapons = add_hidden_weapons(eds) }
+    rebuild_indexes(eds)
+    return h
+end
+
+-- the weapon ids of a type that already have a recipe
+local function weapons_with_recipe(eds, name)
+    local has = {}
+    for _, suffix in ipairs({ "", "_MR" }) do
+        local tbl = eds:get_field("_Weapon" .. name .. "Recipe" .. suffix)
+        for i = 0, (tbl and tbl:call("getDataNum") or 0) - 1 do
+            local id = value_of(tbl:call("getDataByIndex", i):get_field("_" .. name))
+            if type(id) == "number" then has[id] = true end
+        end
+    end
+    return has
+end
+
+-- the master rank weapons (recipes on the master rank table), then the low and high rank weapons
+-- without a recipe (recipes on the low/high rank table); each part numbers its recipes apart
+local WEAPON_PARTS = { { rows = "_MR", recipes = "Recipe_MR", no = 0 }, { rows = "", recipes = "Recipe", no = 2000 } }
+
 local function add_demo_weapons(eds)
     local n = 0
     for t, name in ipairs(WEAPON_TYPES) do
-        local ty = t - 1
-        local rows = eds:get_field("_Weapon" .. name .. "_MR")
+      local ty = t - 1
+      local has = weapons_with_recipe(eds, name)
+      for _, part in ipairs(WEAPON_PARTS) do
+        local rows = eds:get_field("_Weapon" .. name .. part.rows)
         local tmpl_tbl = eds:get_field("_Weapon" .. name .. "Recipe")
-        local mr_tbl = eds:get_field("_Weapon" .. name .. "Recipe_MR")
+        local mr_tbl = eds:get_field("_Weapon" .. name .. part.recipes)
         local tmpl = tmpl_tbl and tmpl_tbl:call("getDataNum") > 0 and tmpl_tbl:call("getDataByIndex", 0)
         local recipes, slots = {}, {}
         for i = 0, (rows and tmpl and mr_tbl) and rows:call("getDataNum") - 1 or -1 do
@@ -232,9 +445,9 @@ local function add_demo_weapons(eds)
             local label = message(wd:get_field("_Name"))
             local fixed = value_of(wd:get_field("_" .. name))
             -- the beta keeps a placeholder row per type named "#Rejected#"
-            if label and label ~= "" and not label:find("Rejected", 1, true) and type(fixed) == "number" then
+            if label and label ~= "" and not label:find("Rejected", 1, true) and type(fixed) == "number" and not has[fixed] then
                 local h = demo_slot(ty)
-                local r = h and free_recipe_from(tmpl, RECIPE_NO_BASE + ty * 100 + i)
+                local r = h and free_recipe_from(tmpl, RECIPE_NO_BASE + part.no + ty * 100 + i)
                 if r then
                     h.used = true
                     for _, other in ipairs(WEAPON_TYPES) do r:set_field("_" .. other, 0) end
@@ -262,6 +475,7 @@ local function add_demo_weapons(eds)
                 end
             end
         end
+      end
     end
     return n
 end
@@ -299,9 +513,63 @@ local function add_demo_armor(eds)
     return n
 end
 
+-- the master rank Palico gear: a free recipe for each series' weapon and armor pieces, numbered
+-- after the last low/high rank recipe (app.user_data.OtomoEquipRecipe.cData._DataId)
+local OT_TYPES = { 0, 1, 2 }        -- app.OtEquipDef.EQUIP_TYPE: weapon, helm, body
+
+local function add_demo_otomo(eds)
+    local series = eds:get_field("_OtomoEquipSeriesData_MR")
+    local tmpl_tbl, mr_tbl = eds:get_field("_OtomoEquipRecipe"), eds:get_field("_OtomoEquipRecipe_MR")
+    if not series or not tmpl_tbl or not mr_tbl or tmpl_tbl:call("getDataNum") == 0 then return 0 end
+    if mr_tbl:call("getDataNum") > 0 then return 0 end          -- the game has recipes of its own
+    local has = {}                                              -- series id -> { [EQUIP_TYPE] = true }
+    local function mark(sid, ty)
+        if type(sid) == "number" and type(ty) == "number" then
+            has[sid] = has[sid] or {}
+            has[sid][ty] = true
+        end
+    end
+    local weapons, armor = eds:get_field("_OtomoWeaponData_MR"), eds:get_field("_OtomoArmorData_MR")
+    for i = 0, (weapons and weapons:call("getDataNum") or 0) - 1 do
+        mark(value_of(weapons:call("getDataByIndex", i):get_field("_Series")), OT_TYPES[1])
+    end
+    for i = 0, (armor and armor:call("getDataNum") or 0) - 1 do
+        local a = armor:call("getDataByIndex", i)
+        mark(value_of(a:get_field("_Series")), value_of(a:get_field("_EquipCategory")))
+    end
+    local tmpl = tmpl_tbl:call("getDataByIndex", 0)
+    local next_id = 1
+    for i = 0, tmpl_tbl:call("getDataNum") - 1 do
+        local id = tmpl_tbl:call("getDataByIndex", i):get_field("_DataId")
+        if type(id) == "number" and id >= next_id then next_id = id + 1 end
+    end
+    local recipes = {}
+    for i = 0, series:call("getDataNum") - 1 do
+        local srow = series:call("getDataByIndex", i)
+        local sid = value_of(srow:get_field("_Series"))
+        for _, ty in ipairs(OT_TYPES) do
+            local r = has[sid] and has[sid][ty] and free_recipe_from(tmpl, nil)
+            if r then
+                r:set_field("_DataId", next_id)
+                r:set_field("_SeriesId", sid)
+                r:set_field("_EquipCategory", ty)
+                next_id = next_id + 1
+                recipes[#recipes + 1] = r
+            end
+        end
+        remember(srow, "_Price")
+        srow:set_field("_Price", 0)
+    end
+    if #recipes == 0 then return 0 end
+    add_rows(mr_tbl, recipes)
+    return #recipes
+end
+
 local function restore_gear()
     if not st.gear then return end
     put_back(st.gear.fields)
+    -- the lookup tables still point at the added rows until they're built again
+    if st.gear.hidden then rebuild_indexes(st.eds or equip_data()) end
     for _, h in ipairs(st.hidden) do
         if h.used then
             h.used = nil
@@ -321,7 +589,8 @@ local FREE_RECIPE_TABLES = { "_ArmorRecipe", "_ArmorRecipe_MR", "_OtomoEquipReci
 local FREE_PRICE_TABLES = { { "_ArmorSeriesData", "_Price" }, { "_ArmorSeriesData_MR", "_Price" },
     { "_ArmorUpgradeData", "_Price" }, { "_ArmorUpgradeData_MR", "_Price" },
     { "_ArmorSpUpgradeCostTable", "_Cost" }, { "_ArmorSpUpgradeCostTable_MR", "_Cost" },
-    { "_OtomoEquipSeriesData", "_Price" }, { "_OtomoEquipSeriesData_MR", "_Price" } }
+    { "_OtomoEquipSeriesData", "_Price" }, { "_OtomoEquipSeriesData_MR", "_Price" },
+    { "_RodInsectData", "_Price" } }
 for _, name in ipairs(WEAPON_TYPES) do
     FREE_RECIPE_TABLES[#FREE_RECIPE_TABLES + 1] = "_Weapon" .. name .. "Recipe"
     FREE_RECIPE_TABLES[#FREE_RECIPE_TABLES + 1] = "_Weapon" .. name .. "Recipe_MR"
@@ -400,9 +669,81 @@ local function restore_free()
 end
 
 ---------------------------------------------------------------------------------------------
+-- Unlocked recipes
+
+local UNLOCK_TABLES = { "_ArmorRecipe", "_ArmorRecipe_MR", "_OtomoEquipRecipe", "_OtomoEquipRecipe_MR",
+    "_RodInsectRecipeData" }
+for _, name in ipairs(WEAPON_TYPES) do
+    UNLOCK_TABLES[#UNLOCK_TABLES + 1] = "_Weapon" .. name .. "Recipe"
+    UNLOCK_TABLES[#UNLOCK_TABLES + 1] = "_Weapon" .. name .. "Recipe_MR"
+end
+-- a recipe's conditions: stored (Fixed) ids, 0 for none; onLoad makes the game's copy of each
+local UNLOCK_IDS = { "_KeyItemId", "_KeyEnemyId", "_KeyStoryNo", "_TimeRank" }
+
+local function unlock_row(list, r)
+    local td = r:get_type_definition()
+    local changed = false
+    for _, name in ipairs(UNLOCK_IDS) do
+        local v = td:get_field(name) and value_of(r:get_field(name))
+        if type(v) == "number" and v ~= 0 then
+            remember_in(list, r, name)
+            local copy = "<" .. name:sub(2) .. ">k__BackingField"
+            if td:get_field(copy) then remember_in(list, r, copy) end
+            r:set_field(name, 0)
+            changed = true
+        end
+    end
+    if td:get_field("_FlagHunterRank") and (r:get_field("_FlagHunterRank") or 0) ~= 0 then
+        remember_in(list, r, "_FlagHunterRank")
+        r:set_field("_FlagHunterRank", 0)
+        changed = true
+    end
+    if changed then pcall(r.call, r, "onLoad") end
+    return changed
+end
+
+local function apply_unlock(eds)
+    st.unlock = { fields = {}, recipes = 0 }
+    for _, name in ipairs(UNLOCK_TABLES) do
+        local vals = rows_of(eds, name)
+        for i = 0, (vals and vals:get_size() or 0) - 1 do
+            local r = vals:get_element(i)
+            if r and unlock_row(st.unlock.fields, r) then st.unlock.recipes = st.unlock.recipes + 1 end
+        end
+    end
+    return st.unlock.recipes
+end
+
+local function restore_unlock()
+    if not st.unlock then return end
+    put_back(st.unlock.fields)
+    st.unlock = nil
+end
+
+local pre_check = { force = false }
+do
+    local m = sdk.find_type_definition("app.EquipDef.WeaponRecipeInfo"):get_method("isCreatedPreWeapon")
+    if m then
+        sdk.hook(m, function(args)
+            pre_check.force = false
+            if not st.unlock then return end
+            local ok, mode = pcall(function() return sdk.to_managed_object(args[2]):get_field("_Mode") end)
+            pre_check.force = ok and mode == CREATE
+        end, function(retval)
+            if pre_check.force then
+                pre_check.force = false
+                return sdk.to_ptr(1)
+            end
+            return retval
+        end)
+    end
+end
+
+---------------------------------------------------------------------------------------------
 
 -- puts back everything this module changed (in the reverse order of applying it)
 function F.restore_all()
+    restore_unlock()
     restore_free()
     restore_gear()
     restore_slots()
@@ -410,14 +751,16 @@ function F.restore_all()
     F.status = nil
 end
 
--- applies the fixes (fix_trees), the demo gear (free_gear) and free forging (free_all); returns
--- a log line when something changed, nil otherwise. Cheap once applied.
-function F.sync(fix_trees, free_gear, free_all)
+-- applies the fixes (fix_trees), the demo gear (free_gear), with the hidden gear (hidden_gear),
+-- free forging (free_all) and unlocked recipes (unlock_all); returns a log line when something
+-- changed, nil otherwise. Cheap once applied.
+function F.sync(fix_trees, free_gear, free_all, hidden_gear, unlock_all)
+    hidden_gear = (free_gear and hidden_gear) and true or false
     local eds = equip_data()
     if not eds then return nil end
     if st.eds and st.eds ~= eds then
         -- the game loaded its equipment data again: the old changes went with the old data
-        st.hidden, st.gear, st.free, st.eds = {}, nil, nil, nil
+        st.hidden, st.gear, st.free, st.unlock, st.eds = {}, nil, nil, nil, nil
     end
     local msg
     if not fix_trees then
@@ -432,22 +775,32 @@ function F.sync(fix_trees, free_gear, free_all)
         msg = "weapon trees: " .. F.status
     end
     local function add(s) msg = (msg and (msg .. "; ") or "") .. s end
-    local gear_change = (free_gear and not st.gear) or (not free_gear and st.gear)
+    local hidden_change = st.gear and ((st.gear.hidden ~= nil) ~= hidden_gear)
+    local gear_change = (free_gear and not st.gear) or (not free_gear and st.gear) or hidden_change
     local free_change = (free_all and not st.free) or (not free_all and st.free)
     if gear_change or free_change then
         -- free forging keeps the values it found, so it comes off before the demo gear changes
         -- and goes back on after
         local was_free = st.free ~= nil
         restore_free()
+        -- the hidden gear goes in with the demo gear, so switching it redoes both
+        if hidden_change and free_gear then restore_gear() end
         if free_gear and not st.gear then
             st.gear = { fields = {} }
+            -- hidden rows first: the demo gear code gives them their recipes and tree slots
+            local h = hidden_gear and add_hidden_gear(eds) or nil
+            st.gear.hidden = h
             local w = add_demo_weapons(eds)
             local a = add_demo_armor(eds)
-            st.gear.weapons, st.gear.armor = w, a
-            add(string.format("master rank demo gear free to forge: %d weapons, %d armor pieces", w, a))
+            local o = add_demo_otomo(eds)
+            st.gear.weapons, st.gear.armor, st.gear.otomo = w, a, o
+            add(string.format("demo gear free to forge: %d weapons, %d armor pieces, %d Palico pieces", w, a, o))
+            if h then
+                add(string.format("hidden gear added: %d armor pieces, %d kinsects, %d weapons", h.armor, h.kinsects, h.weapons))
+            end
         elseif not free_gear and st.gear then
             restore_gear()
-            add("master rank demo gear: recipes taken back")
+            add("demo gear: recipes taken back")
         end
         if free_all then
             local r, p = apply_free(eds)
@@ -456,12 +809,29 @@ function F.sync(fix_trees, free_gear, free_all)
             add("free forging: materials and prices put back")
         end
     end
+    -- the conditions are fields of each row, so the recipes added above already have none
+    if unlock_all and not st.unlock then
+        add(string.format("unlocked recipes: conditions taken off %d recipes", apply_unlock(eds)))
+    elseif not unlock_all and st.unlock then
+        restore_unlock()
+        add("unlocked recipes: conditions put back")
+    end
     return msg
 end
 
 function F.gear_counts()
     if not st.gear then return nil end
-    return st.gear.weapons, st.gear.armor
+    return st.gear.weapons, st.gear.armor, st.gear.otomo
+end
+
+function F.unlock_counts()
+    return st.unlock and st.unlock.recipes or nil
+end
+
+function F.hidden_counts()
+    local h = st.gear and st.gear.hidden
+    if not h then return nil end
+    return h.armor, h.kinsects, h.weapons
 end
 
 function F.free_counts()

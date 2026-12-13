@@ -7,11 +7,17 @@
 -- A facility's NPC only offers its menu when NpcUtil.isEnableFacility passes, and that asks the
 -- mask manager about the facility's mask pattern: the game finds the pattern's row through
 -- _DataIndexTbl[pattern] and fails if any active situation's seal on that row isn't "enabled".
--- With the smithy on, this clears the flag of both smithy entries and makes the beta situation
--- leave their rows alone (the rows then follow the same rules as in the full game: online/offline,
--- during a quest, and so on). Both are changes to data in memory only; turning the smithy off, or
--- resetting scripts, puts the original values back. Nothing here is written to a save, but what
+-- A facility can also wait for a story flag (its data's StoryPackage; the smithy's is STORY_000128,
+-- which the full game sets during the story): a hunter imported from the full game has it, a new
+-- beta save never gets it, and NpcUtil.isEnableFacilityCore fails before anything else.
+-- With the smithy on, this clears the flag and the story flag of both smithy entries and makes the
+-- beta situation leave their rows alone (the rows then follow the same rules as in the full game:
+-- online/offline, during a quest, and so on). All are changes to data in memory only; turning the
+-- smithy off, or resetting scripts, puts the original values back. Nothing here is written to a save, but what
 -- you forge is saved by the game as usual.
+--
+-- Smithy menu items: on a new beta save most of the smithy menu waits for story progress, and the
+-- menu has no Back; see "Smithy menu items" below.
 --
 -- Facility talk: the beta loads NPC dialogue from its own trial catalog, which doesn't cover the
 -- smithy, so the smith only has a beta line ("Sorry, we're not ready yet") and no dialogue that
@@ -19,15 +25,28 @@
 --
 -- Smithy data: SmithyUnlockedOBT/forge.lua hides the weapon tree slots the beta has no weapon for
 -- (the forge screen crashes on them); if "free_demo_gear" is on, it makes the beta's master rank
--- demo weapons and armor free to forge, and if "free_forging" is on, every smithy recipe needs no
--- materials and costs nothing. The beta can't load the smith's forging cutscene, so a confirmed
--- craft would wait for it forever; see "Smithing cutscene" below.
+-- demo weapons and armor free to forge (with "hidden_gear" on, also the armor set, kinsects and
+-- weapons the beta ships without data), if "free_forging" is on, every smithy recipe needs no
+-- materials and costs nothing, and if "unlock_recipes" is on, no recipe waits for a key item,
+-- monster, story mission or rank. The beta can't load the smith's forging cutscene, so a confirmed
+-- craft would wait for it forever; see "Smithing cutscene" below. Palico gear try-on can crash the
+-- beta, and so can any button on an empty Palico gear list; see "Palico gear" below.
+--
+-- Story progress: a hunter started in the beta gets the full game's progress when the smith is first
+-- talked to (or with a button), unless that is turned off; see SmithyUnlockedOBT/progress.lua.
+--
+-- Layered armor: every piece the game has counts as owned (not paid DLC), and the master rank armor,
+-- which the beta has no layered armor for, gets some, unless that is turned off; see
+-- SmithyUnlockedOBT/layered.lua.
 
 local U = require("SmithyUnlockedOBT.ui")
 local forge = require("SmithyUnlockedOBT.forge")
+local progress = require("SmithyUnlockedOBT.progress")
+local layered = require("SmithyUnlockedOBT.layered")
 local C, para, em = U.C, U.para, U.em
 
-local M = { log = {}, err = nil, free_demo_gear = true, free_forging = true }
+local M = { log = {}, err = nil, free_demo_gear = true, free_forging = true, hidden_gear = true,
+    unlock_recipes = true }
 
 local function L(fmt, ...)
     local ok, s = pcall(string.format, fmt, ...)
@@ -59,10 +78,15 @@ local function load_config()
     end
     if type(cfg.free_demo_gear) == "boolean" then M.free_demo_gear = cfg.free_demo_gear end
     if type(cfg.free_forging) == "boolean" then M.free_forging = cfg.free_forging end
+    if type(cfg.hidden_gear) == "boolean" then M.hidden_gear = cfg.hidden_gear end
+    if type(cfg.unlock_recipes) == "boolean" then M.unlock_recipes = cfg.unlock_recipes end
+    if type(cfg.full_game_progress) == "boolean" then progress.auto = cfg.full_game_progress end
+    if type(cfg.all_layered_armor) == "boolean" then layered.on = cfg.all_layered_armor end
 end
 
 local function save_config()
-    local cfg = { free_demo_gear = M.free_demo_gear, free_forging = M.free_forging }
+    local cfg = { free_demo_gear = M.free_demo_gear, free_forging = M.free_forging, hidden_gear = M.hidden_gear,
+        unlock_recipes = M.unlock_recipes, full_game_progress = progress.auto, all_layered_armor = layered.on }
     for _, g in ipairs(GROUPS) do cfg[g.id] = g.on end
     pcall(json.dump_file, CONFIG, cfg)
 end
@@ -82,7 +106,8 @@ local m_data, m_mask, m_name = FD:get_method("Data"), FD:get_method("MaskPattern
 local SIT_FIELD = "_Situation_ExpOBT"        -- the beta's own situation in app.user_data.GUIContentsMaskData.cData
 local ENABLE = 0                             -- app.GUIMaskContentsDef.SEAL_TYPE.ENABLE
 
-local fac = {}        -- id -> { data, disabled (original flag), name }
+local fac = {}        -- id -> { data, disabled (original flag), story (original story flag), name }
+local STORY = "<StoryPackage>k__BackingField"    -- app.StoryPackageFlag.TYPE, -1: no story flag
 local seal = {}       -- mask pattern -> { row, orig (original seal object) }
 local applied = {}    -- id -> true when this mod changed it
 local warned = {}     -- id -> true once a problem with it was logged
@@ -98,7 +123,7 @@ local function facility(id)
     local ok, d = pcall(m_data.call, m_data, nil, id)
     if not ok or not d then return nil end
     local okn, name = pcall(m_name.call, m_name, nil, id)
-    f = { data = d, disabled = d:get_field("_DisableAtOBT"), name = okn and name or nil }
+    f = { data = d, disabled = d:get_field("_DisableAtOBT"), story = d:get_field(STORY), name = okn and name or nil }
     fac[id] = f
     return f
 end
@@ -181,11 +206,14 @@ local function sync()
     for id, on in pairs(want) do
         local f = facility(id)
         if f then
-            if on and f.disabled then
+            local gated = f.story ~= nil and f.story ~= -1
+            if on and (f.disabled or gated) then
                 if f.data:get_field("_DisableAtOBT") then f.data:set_field("_DisableAtOBT", false) end
+                if gated and f.data:get_field(STORY) ~= -1 then f.data:set_field(STORY, -1) end
                 applied[id] = true
             elseif not on and applied[id] then
                 f.data:set_field("_DisableAtOBT", f.disabled)
+                f.data:set_field(STORY, f.story)
                 applied[id] = nil
             end
             if on then
@@ -197,11 +225,18 @@ local function sync()
     end
     restore_seals(keep_masks)
     local smithy = group("smithy").on
-    local okf, msg = pcall(forge.sync, smithy, smithy and M.free_demo_gear, smithy and M.free_forging)
+    local okf, msg = pcall(forge.sync, smithy, smithy and M.free_demo_gear, smithy and M.free_forging, M.hidden_gear,
+        smithy and M.unlock_recipes)
     if not okf then
         if M.err ~= tostring(msg) then M.err = tostring(msg) L("smithy data error: %s", M.err) end
     elseif msg then
         L("%s", msg)
+    end
+    local okl, lmsg = pcall(layered.sync)
+    if not okl then
+        if M.err ~= tostring(lmsg) then M.err = tostring(lmsg) L("layered armor error: %s", M.err) end
+    elseif lmsg then
+        L("%s", lmsg)
     end
     return true
 end
@@ -211,11 +246,15 @@ end
 local function restore_all()
     for id in pairs(applied) do
         local f = fac[id]
-        if f and sdk.is_managed_object(f.data) then f.data:set_field("_DisableAtOBT", f.disabled) end
+        if f and sdk.is_managed_object(f.data) then
+            f.data:set_field("_DisableAtOBT", f.disabled)
+            f.data:set_field(STORY, f.story)
+        end
     end
     applied = {}
     restore_seals({})
     pcall(forge.restore_all)
+    layered.restore_all()
 end
 
 re.on_script_reset(function() pcall(restore_all) end)
@@ -234,7 +273,7 @@ re.on_frame(function()
         local n, m = 0, 0
         for _ in pairs(applied) do n = n + 1 end
         for _ in pairs(seal) do m = m + 1 end
-        L("smithy: %d beta flags cleared, %d menu rows opened", n, m)
+        L("smithy: %d facility entries opened (beta flag, story flag), %d menu rows opened", n, m)
     end
     dirty = not r
     -- re-check now and then: the game can reload its data (title screen, loading a hunter)
@@ -242,19 +281,114 @@ re.on_frame(function()
 end)
 
 ---------------------------------------------------------------------------------------------
+-- Smithy menu items
+--
+-- On a save without the full game's story progress (a new beta save), the smithy menu offers only
+-- armor ("You cannot do this right now" for the rest). Each item's own check asks for story flags
+-- (MissionUtil.isEnableNoSyncStoryPackingFlag): the weapon forge's (cGUICommonMenu_Processing,
+-- shared with ProcessingWeaponNormal) wants STORY_000248, and the check shared by the wishlist,
+-- upgrade from box, Palico gear and kinsect items (cGUICommonMenu_ProcessingWishlist and the
+-- others) wants STORY_000248 and then STORY_000249 or a cleared mission. With the smithy on, these
+-- items pass that check; the menu's own rules (during a quest, online and so on) still apply. The
+-- two checks are hooked once each (the other items run the same code), and only these item types
+-- are passed.
+
+local STORY_ITEMS = {
+    ["app.cGUICommonMenu_Processing"] = true, ["app.cGUICommonMenu_ProcessingWeaponNormal"] = true,
+    ["app.cGUICommonMenu_UpgradeInBox"] = true, ["app.cGUICommonMenu_ProcessingWishlist"] = true,
+    ["app.cGUICommonMenu_ProcessingOtomoEquip"] = true, ["app.cGUICommonMenu_InsectParent"] = true }
+local item_check = { this = nil, logged = false }
+
+do
+    local function pre(args)
+        item_check.this = nil
+        if not group("smithy").on then return end
+        local ok, name = pcall(function() return sdk.to_managed_object(args[2]):get_type_definition():get_full_name() end)
+        if ok and STORY_ITEMS[name] then item_check.this = name end
+    end
+    local function post(retval)
+        local name = item_check.this
+        item_check.this = nil
+        if name and (sdk.to_int64(retval) & 1) == 0 then
+            if not item_check.logged then
+                item_check.logged = true
+                L("smithy menu: items that wait for story progress are offered (%s)", name)
+            end
+            return sdk.to_ptr(1)
+        end
+        return retval
+    end
+    for _, tn in ipairs({ "app.cGUICommonMenu_Processing", "app.cGUICommonMenu_ProcessingWishlist" }) do
+        local td = sdk.find_type_definition(tn)
+        local m = td and td:get_method("isEnable(System.Guid)")
+        if m then sdk.hook(m, pre, post) end
+    end
+end
+
+-- The same save also gets a smithy menu without Back: until those story flags are set, the full
+-- game keeps you in the smithy menu for your first forge. The menu screen's setupButton
+-- (app.GUI090001) asks for STORY_000248, then STORY_000249 or STORY_000250 with a cleared
+-- mission, and if they are missing it turns off Back on the menu list and the category tabs when
+-- the menu is the smithy's (FacilityMenu.TYPE.PROCESSING_SHOP). With the smithy on, during that
+-- one call (and only for the smithy's menu) those three flags count as set, so the menu gets the
+-- buttons it has on a save with the story done. The story check is hooked for this, where
+-- MissionUtil.isEnableNoSyncStoryPackingFlag passes it on (MissionManager.checkLocalStoryPackageFlag:
+-- REFramework would put a hook on the MissionUtil method there anyway, with the arguments of this
+-- one); the game doesn't call it while a menu is open.
+
+local PROCESSING_SHOP = 6   -- app.FacilityMenu.TYPE.PROCESSING_SHOP
+local menu_buttons = { on = false, force = false, logged = false }
+
+do
+    local g9 = sdk.find_type_definition("app.GUI090001")
+    local m_setup = g9 and g9:get_method("setupButton")
+    local m_flag = sdk.find_type_definition("app.MissionManager"):get_method(
+        "checkLocalStoryPackageFlag(app.StoryPackageFlag.TYPE_Fixed, System.Int32)")
+    if m_setup and m_flag then
+        sdk.hook(m_setup, function(args)
+            menu_buttons.on = false
+            if not group("smithy").on then return end
+            local ok, menu = pcall(function() return sdk.to_managed_object(args[2]):get_field("_CurrentMenu") end)
+            menu_buttons.on = ok and menu == PROCESSING_SHOP
+        end, function(retval)
+            menu_buttons.on = false
+            return retval
+        end)
+        sdk.hook(m_flag, function(args)
+            menu_buttons.force = false
+            if not menu_buttons.on then return end
+            local flag = sdk.to_int64(args[3]) & 0xffffffff     -- args[2] is the MissionManager
+            menu_buttons.force = flag >= 248 and flag <= 250
+        end, function(retval)
+            if not menu_buttons.force then return retval end
+            menu_buttons.force = false
+            if (sdk.to_int64(retval) & 1) ~= 0 and not menu_buttons.logged then
+                menu_buttons.logged = true
+                L("smithy menu: Back offered (the story would keep you in the menu)")
+            end
+            return sdk.to_ptr(0)
+        end)
+    end
+end
+
+---------------------------------------------------------------------------------------------
 -- Facility talk
 --
 -- When a conversation you start with a facility NPC ends on one of the beta's own lines (a line
 -- whose app.DialogueLotteryConditionUnderOBT matches the beta's package mode), and that
 -- facility's group is turned on, this opens the facility's menu the way the full game's dialogue
--- does (NpcManager.openFacilityFromNpc). Nothing is hooked: the conversation is read once a
--- frame from the DialogueManager.
+-- does (NpcManager.openFacilityFromNpc). If the conversation had no such line (the beta may pick
+-- another line, depending on the save or the voice language), the menu is opened all the same a
+-- moment later, unless the game opened a facility menu itself. Nothing is hooked: the
+-- conversation is read once a frame from the DialogueManager.
 
 local DEFAULT_TALK = 1      -- app.DialogueType.TYPE.DEFAULT: a conversation the player starts
 local OPEN_DELAY = 0.15     -- seconds between the end of the conversation and opening the menu
+local OPEN_DELAY_OTHER = 0.6    -- the same after a line that isn't the beta's (the game may open one)
 local m_fac_open = sdk.find_type_definition("app.NpcUtil"):get_method("isEnableFacility(app.cNpcContext)")
 -- opened: the NPC context of the last menu this module opened, until another conversation starts
-local talk = { active = false, addr = nil, npc = nil, open_at = nil, open_npc = nil, opened = nil }
+local talk = { active = false, addr = nil, npc = nil, beta = false, open_at = nil, open_npc = nil,
+    open_beta = false, opened = nil }
 
 local function is_beta_line(set)
     local conds = set:get_field("_LotteryConditionArray")
@@ -278,7 +412,16 @@ local function group_of(fid)
     return nil
 end
 
-local function open_menu(npc)
+-- a facility menu the game opened itself (app.GUI090001, still open)
+local function game_menu_open()
+    local gm = sdk.get_managed_singleton("app.GUIManager")
+    local acc = gm and gm:call("get_GUI090001Accessor")
+    local guis = acc and acc:get_field("GUIs")
+    local g = guis and guis:get_size() > 0 and guis:get_element(0)
+    return (g and not g:get_field("_Closed")) and true or false
+end
+
+local function open_menu(npc, after_beta_line)
     local nm = sdk.get_managed_singleton("app.NpcManager")
     local holder = nm and nm:call("findNpcContextHolder_NpcId", npc)
     local ctx = holder and holder:get_field("_Npc")
@@ -290,13 +433,16 @@ local function open_menu(npc)
     if not g or not g.on then return end
     local f = facility(fid)
     local name = (f and f.name and f.name ~= "") and f.name or ("facility " .. tostring(fid))
+    if not after_beta_line and game_menu_open() then return end
+    -- a hunter started in the beta gets the full game's progress here (see progress.lua)
+    if g.id == "smithy" then progress.auto_apply(L) end
     if not m_fac_open:call(nil, ctx) then
         L("%s: the beta's rules still keep it closed; menu not opened", name)
         return
     end
     nm:call("openFacilityFromNpc(app.NpcDef.ID)", npc)
     talk.opened = ctx:get_address()
-    L("%s: menu opened after the beta's line", name)
+    L("%s: menu opened after %s", name, after_beta_line and "the beta's line" or "the conversation (its line wasn't the beta's)")
 end
 
 local function watch_talk()
@@ -305,10 +451,10 @@ local function watch_talk()
     if not dm then return end
     if talk.open_at then
         if now < talk.open_at then return end
-        local npc = talk.open_npc
-        talk.open_at, talk.open_npc = nil, nil
+        local npc, beta = talk.open_npc, talk.open_beta
+        talk.open_at, talk.open_npc, talk.open_beta = nil, nil, false
         -- another conversation started in the meantime: leave it alone
-        if not dm:call("get_IsTalkingOrWaitRequest") then open_menu(npc) end
+        if not dm:call("get_IsTalkingOrWaitRequest") then open_menu(npc, beta) end
         return
     end
     if dm:call("get_IsTalking") then
@@ -318,13 +464,21 @@ local function watch_talk()
         local addr = set and set:get_address()
         if addr and addr ~= talk.addr then
             talk.addr = addr
-            if dm:call("get_CurrentDialogueType") == DEFAULT_TALK and is_beta_line(set) then
-                talk.npc = set:get_field("_BeginNpcIdCache")
+            if dm:call("get_CurrentDialogueType") == DEFAULT_TALK then
+                local npc = set:get_field("_BeginNpcIdCache")
+                if is_beta_line(set) then
+                    talk.npc, talk.beta = npc, true
+                elseif not talk.npc then
+                    talk.npc, talk.beta = npc, false
+                end
             end
         end
     elseif talk.active then
-        if talk.npc and talk.npc >= 0 then talk.open_at, talk.open_npc = now + OPEN_DELAY, talk.npc end
-        talk.active, talk.addr, talk.npc = false, nil, nil
+        if talk.npc and talk.npc >= 0 then
+            talk.open_at = now + (talk.beta and OPEN_DELAY or OPEN_DELAY_OTHER)
+            talk.open_npc, talk.open_beta = talk.npc, talk.beta
+        end
+        talk.active, talk.addr, talk.npc, talk.beta = false, nil, nil, false
     end
 end
 
@@ -470,18 +624,119 @@ local function watch_demo()
     end
 end
 
+---------------------------------------------------------------------------------------------
+-- Palico gear. Try-on (and other Palico previews) gives the preview Palico's weapon an owner to
+-- sit on. When the weapon starts (app.OtWeapon.doStart -> changeWeaponConst_Default) it attaches
+-- itself to that owner's transform without checking there is one: sheathed, the owner comes from
+-- _OwnerObjGetter (an app.IOwnerOtomoGameObjectGetter), drawn it's _Owner, and so it is for
+-- changeWeaponConst_ShowCase. In the beta the owner can be missing (trying on low rank Palico gear
+-- crashed the game this way), so these calls are skipped when it is: the weapon then just isn't
+-- placed. This is on whenever the mod is loaded; it only acts where the game would crash.
+-- With the master rank demo gear off, the Palico forge's master rank tab is empty, and its extra
+-- buttons (callbackButtonOther) and confirm (callbackDecide) read the selected entry without
+-- checking there is one; on an empty list they're ignored while the smithy is on.
+
+local palico = { logged = {}, getters = {} }
+
+local function palico_note(key, text)
+    if palico.logged[key] then return end
+    palico.logged[key] = true
+    L("%s", text)
+end
+
+-- the getter's method that returns the owner: its parameterless method returning a GameObject,
+-- looked up once per type (the types implementing the interface aren't known in advance)
+local function owner_method(getter)
+    local td = getter:get_type_definition()
+    local name = td:get_full_name()
+    local m = palico.getters[name]
+    if m == nil then
+        m = false
+        local t = td
+        while t and not m do
+            for _, cand in ipairs(t:get_methods()) do
+                local r = cand:get_return_type()
+                if not cand:is_static() and cand:get_num_params() == 0 and r and r:get_full_name() == "via.GameObject" then
+                    m = cand
+                    break
+                end
+            end
+            t = t:get_parent_type()
+        end
+        palico.getters[name] = m
+    end
+    return m or nil
+end
+
+local function has_transform(obj)
+    return obj ~= nil and obj:call("get_Transform") ~= nil
+end
+
+-- true when the weapon has no owner to attach to, so the original would crash
+local function owner_missing(weapon, sheathed_uses_getter)
+    if not sheathed_uses_getter or weapon:get_field("_IsWeaponOn") then
+        return not has_transform(weapon:get_field("_Owner"))
+    end
+    local g = weapon:get_field("_OwnerObjGetter")
+    if g == nil then return false end           -- the game checks this one itself
+    local m = owner_method(g)
+    if not m then return false end
+    return not has_transform(m:call(g))
+end
+
+local function guard_weapon(sheathed_uses_getter)
+    return function(args)
+        local ok, missing = pcall(function()
+            local w = sdk.to_managed_object(args[2])
+            return w ~= nil and owner_missing(w, sheathed_uses_getter)
+        end)
+        if ok and missing then
+            palico_note("owner", "a Palico weapon had nothing to attach to, so it wasn't placed (the game would crash)")
+            return sdk.PreHookResult.SKIP_ORIGINAL
+        end
+    end
+end
+
+local function list_is_empty(args)
+    local ok, empty = pcall(function()
+        local this = sdk.to_managed_object(args[2])
+        local list = this and this:get_field("_DispSeries")
+        return list == nil or list:call("get_Count") == 0
+    end)
+    return ok and empty
+end
+
+local function guard_empty_list(args)
+    if group("smithy").on and list_is_empty(args) then
+        palico_note("empty", "Palico gear list is empty: its buttons are ignored there (the game would crash)")
+        return sdk.PreHookResult.SKIP_ORIGINAL
+    end
+end
+
+do
+    local wt = sdk.find_type_definition("app.OtWeapon")
+    local md, ms = wt and wt:get_method("changeWeaponConst_Default"), wt and wt:get_method("changeWeaponConst_ShowCase")
+    if md then sdk.hook(md, guard_weapon(true), nil) end
+    if ms then sdk.hook(ms, guard_weapon(false), nil) end
+    local td = sdk.find_type_definition("app.GUI080107OtomoEquipSeriesList")
+    for _, name in ipairs({ "callbackButtonOther", "callbackDecide" }) do
+        local m = td and td:get_method(name)
+        if m then sdk.hook(m, guard_empty_list, nil) end
+    end
+end
+
 re.on_frame(function()
     local any = false
     for _, g in ipairs(GROUPS) do
         if g.on then any = true break end
     end
     if not any then
-        talk.active, talk.addr, talk.npc, talk.open_at, talk.opened = false, nil, nil, nil, nil
+        talk.active, talk.addr, talk.npc, talk.beta, talk.open_at, talk.open_beta, talk.opened = false, nil, nil, false, nil, false, nil
         return
     end
     local ok, err = pcall(watch_talk)
     if not ok then
-        talk.active, talk.addr, talk.npc, talk.open_at = false, nil, nil, nil
+        talk.active, talk.addr, talk.npc, talk.beta, talk.open_at, talk.open_beta = false, nil, nil, false, nil, false
         if M.err ~= tostring(err) then M.err = tostring(err) L("facility talk error: %s", M.err) end
     end
     ok, err = pcall(watch_craft)
@@ -516,6 +771,22 @@ function M.set_free_forging(on)
     L("free forging: %s", on and "on" or "off")
 end
 
+function M.set_hidden_gear(on)
+    if M.hidden_gear == on then return end
+    M.hidden_gear = on
+    dirty = true
+    save_config()
+    L("hidden gear: %s", on and "on" or "off")
+end
+
+function M.set_unlock_recipes(on)
+    if M.unlock_recipes == on then return end
+    M.unlock_recipes = on
+    dirty = true
+    save_config()
+    L("unlocked recipes: %s", on and "on" or "off")
+end
+
 function M.set_free_demo_gear(on)
     if M.free_demo_gear == on then return end
     M.free_demo_gear = on
@@ -541,15 +812,42 @@ function M.draw()
         local ch, dv = imgui.checkbox("Master rank demo gear is free to forge##free_demo_gear", M.free_demo_gear)
         if ch then M.set_free_demo_gear(dv) end
         imgui.indent(em() * 1.8)
-        para("The beta's master rank weapons and EX armor have no recipes, and a hunter imported from the full game doesn't have them. Each demo weapon is at the end of the first row of its weapon tree; the armor is on the master rank tab. No materials, no cost.", C.muted)
+        para("The beta's master rank weapons, EX armor and Palico gear have no recipes, and a hunter imported from the full game doesn't have them. Each demo weapon is at the end of the first row of its weapon tree; the armor is on the master rank tab, and so is the Palico gear at Forge Palico Gear. Some Palico pieces have no model in the beta, so the Palico shows without them. No materials, no cost.", C.muted)
+        if M.free_demo_gear then
+            imgui.spacing()
+            local chh, hv = imgui.checkbox("Also add the gear the beta hides##hidden_gear", M.hidden_gear)
+            if chh then M.set_hidden_gear(hv) end
+            imgui.indent(em() * 1.8)
+            para("The beta ships an EX armor set, eight kinsects and recolors of the starter insect glaive and bow without any data. Each borrows the name and stats of a similar piece: the armor is on the master rank tab under the first EX set's name, the kinsects are at Manage/Buy Kinsects, and the two weapons are at the end of their weapon tree.", C.muted)
+            imgui.unindent(em() * 1.8)
+        end
         imgui.unindent(em() * 1.8)
         imgui.spacing()
         local chf, fv = imgui.checkbox("Everything at the smithy is free##free_forging", M.free_forging)
         if chf then M.set_free_forging(fv) end
         imgui.indent(em() * 1.8)
-        para("Every weapon, armor piece, Palico item and kinsect needs no materials and costs no zenny, and so do armor upgrades. Recipes still unlock as usual. Off puts the costs back.", C.muted)
+        para("Every weapon, armor piece, Palico item and kinsect needs no materials and costs no zenny, and so do armor upgrades. Off puts the costs back.", C.muted)
+        imgui.unindent(em() * 1.8)
+        imgui.spacing()
+        local chu, uv = imgui.checkbox("Every recipe is unlocked##unlock_recipes", M.unlock_recipes)
+        if chu then M.set_unlock_recipes(uv) end
+        imgui.indent(em() * 1.8)
+        para("Weapons, armor, Palico gear and kinsects no longer wait for a key item, a monster you've hunted, story progress or your hunter rank, so nothing at the smithy shows a padlock or ?????z. Off puts the conditions back.", C.muted)
         imgui.unindent(em() * 1.8)
     end
+    imgui.spacing()
+    imgui.separator()
+    imgui.spacing()
+    progress.draw(L, function(on)
+        save_config()
+        L("full game progress when you talk to the smith: %s", on and "on" or "off")
+    end)
+    imgui.spacing()
+    layered.draw(function(on)
+        dirty = true
+        save_config()
+        L("every layered armor piece unlocked: %s", on and "on" or "off")
+    end)
     if M.err then para("Error: " .. M.err, C.err) end
     imgui.spacing()
     if imgui.tree_node("Log##SmithyUnlockedOBTLog") then

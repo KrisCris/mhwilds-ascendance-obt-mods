@@ -8,7 +8,7 @@ A REFramework Lua mod, with a small REFramework plugin, for the Monster Hunter W
 open beta (OBT). It copies a hunter from the full game's save into the beta in four steps,
 and backs up the beta's saves first.
 
-**Download:** [SaveImporterOBT-v1.0.1.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SaveImporterOBT-v1.0.1)
+**Download:** [SaveImporterOBT-v1.0.2.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SaveImporterOBT-v1.0.2)
 
 ## What it does
 
@@ -22,11 +22,16 @@ and backs up the beta's saves first.
   server data. Your progress, name card, settings and your own record times stay.
 - **Removes pendants.** The beta has no pendants, and one it doesn't know crashes it, so any
   pendant on your weapon is removed. Layered armor the beta can't draw is reset too.
+- **Removes name card photos.** Photo panels and a photo background point at photo files the
+  importer doesn't copy, and the beta can't read them, so they are removed. You can set new photos
+  in the beta.
 - **Backs up first.** Step 2 copies the beta's saves to
   `reframework/data/beta_save_backup/auto_<date>_<time>` before anything changes, and
   "Cancel and restore my beta saves" puts them back.
 - **Content guard.** While installed, it repairs full-game data the beta can't use after every save
   load, such as pendants and Seikret outfits the beta lacks (those crash it at the title screen).
+  It also removes a name card photo the beta reports as missing, which fixes hunters imported with
+  1.0.0 or 1.0.1.
 
 The importer only reads the full game's save folder and never writes to it.
 
@@ -79,10 +84,11 @@ and the Steam account number, so you can share it.
 `reframework/data/beta_save_backup/auto_<date>_<time>`, except `remotecache.vdf`, into
 `Steam\userdata\<your Steam ID>\3065170\remote\win64_save`. Steam uploads them at the next launch.
 
-## Known issue
+## Known issues
 
-Step 2 can take a minute or two, and the game doesn't respond until it finishes. Wait for it, and
-don't click the window in the meantime.
+- Step 2 can take a minute or two, and the game doesn't respond until it finishes. Wait for it, and don't click the window in the meantime.
+- Imported with 1.0.0 or 1.0.1 and the beta says it couldn't read the photo set in your hunter profile: update to 1.0.2. The message shows once more, then that photo is removed.
+- If the beta stays on a black screen after crashing with such a hunter, restore the backup by hand (see above) and import again with 1.0.2.
 
 ## How it works
 
@@ -95,6 +101,9 @@ clean-up). The beta writes the result through its normal save path.
 
 ## Changes
 
+- **1.0.2:** removes the photo panels and photo background from the imported hunter's name card. The
+  photos aren't copied, so the beta showed "couldn't read the photo set in the hunter profile".
+  The content guard fixes hunters imported with 1.0.0 or 1.0.1 the first time that message appears.
 - **1.0.1:** imports one hunter, from any full-game slot, into beta slot 1 (the beta has one hunter
   slot). Before, each ticked slot went into the beta slot with the same number.
 - **1.0.0:** first release.

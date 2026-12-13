@@ -30,7 +30,8 @@
 --   Steps 1 and 2 use the BetaSaveImportHelper plugin (reframework/plugins). Without it, copy the
 --   two files into reframework/data/save_import/ yourself and back up the beta's saves first.
 --   Keep this mod installed afterwards: its content guard (below) repairs base-game references the
---   beta can't build, e.g. Seikret outfits, which otherwise crash the beta at the title screen.
+--   beta can't build, e.g. Seikret outfits, which otherwise crash the beta at the title screen,
+--   and name card photos the beta has no file for.
 --
 -- Online IDs: each hunter carries a HunterId / HunterShortId that identifies it to Capcom's
 -- servers, and the system save stores your account's server UserId. The import keeps the beta's
@@ -54,7 +55,8 @@
 --
 -- Clean-up: each imported hunter loses the base game's online and social data (other players
 -- met, followed, blocked or in your records; server session, squad and login-bonus data), and
--- references to gear the beta doesn't have (weapon charms: the beta has none) are reset. See
+-- references to gear the beta doesn't have (weapon charms: the beta has none) are reset. Photos on
+-- the name card are reset too: they are separate save files the import doesn't bring over. See
 -- "Clean-up of the imported data" below; the log lists everything that was changed.
 
 local IMPORT_DIR_REL = "save_import/"                         -- for io.open (relative to reframework/data)
@@ -429,6 +431,10 @@ end
 -- have get the beta's default ("none") instead of 0. Layered armor the beta can't draw is reset.
 -- Box gear, layered armor, weapons, talismans, kinsects, decorations, items and Palico gear are
 -- checked against the beta's data and models; anything unknown is listed in the log and kept.
+--
+-- Name card photos: the name card can show two photo panels and a photo background. The photos
+-- are separate save files (see fix_photos), which the import doesn't bring over, so they are reset
+-- to what a hunter made in the beta has: no photo panels and the first background.
 ---------------------------------------------------------------------------------------------
 local ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 local clean = { log = {}, fresh = {} }
@@ -562,6 +568,60 @@ local function fix_insects(us)
         n = n + fix_defaults(top and top:get_field("_EquipAppearanceMyset"), INSECT_AP)
     end
     return n
+end
+
+-- Name card photos --------------------------------------------------------------------------
+-- The name card (cUserSaveParam._HunterProfile) points at up to three photos:
+--   part 0 / 1: a picture panel, a _ProfileTop._SetWidget entry of type PICTURE whose
+--               IntParams[0] is 0 (first photo) or 1 (second photo);
+--   part 2:     the background, when CurrentBackground is BG_SELECT_PHOTO.
+-- Each photo is its own save file (app.savedata.cHunterProfilePhotoData) with file index
+-- 101 + hunter slot + 10 * part (SaveDataManager.systemRequestHunterProfilePhotoLoad). The game
+-- reads them when the hunter goes online (the profile upload) and when a name card is shown; a
+-- missing file gives "couldn't read the photo set in the hunter profile" (notify window
+-- RefSystem_MR_001, shown by cFlowHunterProfilePhotoLoad on NO_DATA).
+-- A reset panel gets the game's own cProfileWidgetParam.initialize(), as removeWidget() does and
+-- as every panel of a new hunter has; the background goes back to BG_000, cHunterProfileParam's
+-- init() value.
+local PHOTO = nil
+local PHOTO_PART = { [0] = "first photo panel", [1] = "second photo panel", [2] = "photo background" }
+
+local function photo_ids()
+    if not PHOTO then
+        local function enum(tn, name) return sdk.find_type_definition(tn):get_field(name):get_data(nil) end
+        PHOTO = {
+            picture = enum("app.HunterProfileDef.WIDGET_TYPE_Fixed", "PICTURE") & 0xFFFFFFFF,
+            bg_photo = enum("app.HunterProfileDef.BG_ID_Fixed", "BG_SELECT_PHOTO"),
+            bg_default = enum("app.HunterProfileDef.BG_ID_Fixed", "BG_000"),
+        }
+    end
+    return PHOTO
+end
+
+-- reset the photos on a hunter's name card; part = 0, 1 or 2 for one of them, nil for all.
+-- Returns how many were reset and their names.
+local function fix_photos(us, part)
+    local hp = us:get_field("_HunterProfile")
+    if not hp then return 0, {} end
+    local P, n, what = photo_ids(), 0, {}
+    local top = hp:get_field("_ProfileTop")
+    for _, w in ipairs(elems(top and top:get_field("_SetWidget"))) do
+        if (w:get_field("TypeFixed") & 0xFFFFFFFF) == P.picture then
+            local ip = w:get_field("IntParams")
+            local which = (ip and ip:get_size() > 0) and ip:read_dword(0x20) or 0
+            if part == nil or part == which then
+                w:call("initialize")
+                n = n + 1
+                what[#what + 1] = PHOTO_PART[which] or ("photo panel " .. tostring(which))
+            end
+        end
+    end
+    if (part == nil or part == 2) and hp:get_field("CurrentBackground") == P.bg_photo then
+        hp:set_field("CurrentBackground", P.bg_default)
+        n = n + 1
+        what[#what + 1] = PHOTO_PART[2]
+    end
+    return n, what
 end
 
 -- Gear the beta can't use -------------------------------------------------------------------
@@ -842,10 +902,14 @@ local function clean_imported_slot(slot)
     if charms > 0 then note("slot %d: %d pendant references reset to no pendant (the beta has no pendants)", slot + 1, charms) end
     local insects = fix_insects(us)
     if insects > 0 then note("slot %d: %d Kinsect appearance fields set to the beta's default", slot + 1, insects) end
+    local photos, which = fix_photos(us)
+    if photos > 0 then
+        note("slot %d: name card photos reset (%s); the full game's photos aren't brought over", slot + 1, table.concat(which, ", "))
+    end
     local layered = fix_layered(us)
     local unknown = gear_report(us)
-    L("slot %d clean-up: %d online/social entries cleared, %d pendant, %d Kinsect, %d layered fixes; %d unknown items kept",
-        slot + 1, social, charms, insects, layered, unknown)
+    L("slot %d clean-up: %d online/social entries cleared, %d pendant, %d Kinsect, %d photo, %d layered fixes; %d unknown items kept",
+        slot + 1, social, charms, insects, photos, layered, unknown)
 end
 
 local function clean_imported_system()
@@ -1071,6 +1135,14 @@ end
 --
 -- It also moves a female hunter's layered armor flags from the base game's layout to the beta's
 -- (see fix_outer_flags), so layered armor made in the base game shows as owned.
+--
+-- Name card photos (hunters imported before 1.0.2 still point at the full game's photos, which
+-- the beta doesn't have): when the game reports that a name card photo has no save file (the
+-- photo load ends with NO_DATA, the "couldn't read the photo set in the hunter profile" message),
+-- that photo panel or background is reset as on import (fix_photos). The message shows that one
+-- time; the change is written on the game's next save. Photos that load are never touched, so a
+-- photo set in the beta stays. Clearing them after every load instead would also remove photos
+-- the player set in the beta, since the mod can't see which photo files exist.
 ---------------------------------------------------------------------------------------------
 local guard = { fixes = {}, skipped = 0, skip_ret = false }
 
@@ -1125,6 +1197,30 @@ local function sanitize_slots(reason)
     end
 end
 
+-- The end of a name card photo load (cFlowHunterProfilePhotoLoad's callback, which shows the
+-- message on NO_DATA). _HunterProfilePhotoSaveDataCache.Index is the photo being read:
+-- hunter slot + 10 * part.
+local NO_DATA = 3 -- ace.SaveDataManagerBase.ERROR_TYPE
+local function on_photo_loaded(data)
+    if not data or data:get_field("<Result>k__BackingField") == 1 then return end -- 1 = SUCCESS
+    if data:get_field("<Error>k__BackingField") ~= NO_DATA then return end
+    local sdm = sdk.get_managed_singleton("app.SaveDataManager")
+    local cache = sdm and sdm:get_field("_HunterProfilePhotoSaveDataCache")
+    local idx = cache and cache:get_field("Index")
+    if not idx or idx < 0 then return end
+    local slot, part = idx % 10, idx // 10
+    if slot > 2 or part > 2 then return end
+    local us = sdm:call("getUserSaveData", slot)
+    if not us or us:get_field("Active") == 0 then return end
+    local n, which = fix_photos(us, part)
+    if n > 0 then
+        local msg = string.format("slot %d: %s reset; the beta has no save file for that photo (written on the next save)",
+            slot + 1, table.concat(which, ", "))
+        guard.fixes[#guard.fixes + 1] = msg
+        L("%s", msg)
+    end
+end
+
 local function install_guard()
     local SDM = sdk.find_type_definition("app.SaveDataManager")
     sdk.hook(SDM:get_method("endSaveFlow"), function(args)
@@ -1132,6 +1228,17 @@ local function install_guard()
         pcall(on_save_flow_end, r)
         pcall(sanitize_slots, "after save flow")
     end, nil)
+
+    local ok, e = pcall(function()
+        local PL = sdk.find_type_definition("app.SaveDataManager.cFlowHunterProfilePhotoLoad.<>c__DisplayClass0_0")
+        local m = PL and PL:get_method("<enter>b__0")
+        if not m then error("photo load callback not found") end
+        sdk.hook(m, function(args)
+            local okp, ep = pcall(on_photo_loaded, sdk.to_managed_object(args[3]))
+            if not okp then L("name card photo check error: %s", tostring(ep)) end
+        end, nil)
+    end)
+    if not ok then L("name card photo check not installed: %s", tostring(e)) end
 
     local CAT = sdk.find_type_definition("app.cPorterCatalogHolder")
     sdk.hook(CAT:get_method("duplicateEquipPrefab"), function(args)
@@ -1683,7 +1790,7 @@ local M = {
     sanitize = sanitize_slots, seikret_type_ok = seikret_type_ok,
     ids = ids, snapshot_ids = snapshot_ids, rename = rename, helper = helper, source = source,
     helper_send = helper_send, take_source = take_source, clean = clean, fix_charms = fix_charms,
-    fix_insects = fix_insects, fix_layered = fix_layered, gear_report = gear_report,
+    fix_insects = fix_insects, fix_layered = fix_layered, fix_photos = fix_photos, gear_report = gear_report,
     scrub_slot = scrub_slot, scrub_system = scrub_system, charm_ok = charm_ok,
 }
 return M

@@ -27,7 +27,7 @@ local U = require("SmithyUnlockedOBT.ui")
 local forge = require("SmithyUnlockedOBT.forge")
 local C, para, em = U.C, U.para, U.em
 
-local M = { log = {}, err = nil, free_demo_gear = true, free_forging = false }
+local M = { log = {}, err = nil, free_demo_gear = true, free_forging = true }
 
 local function L(fmt, ...)
     local ok, s = pcall(string.format, fmt, ...)

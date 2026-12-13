@@ -3,8 +3,9 @@
 -- Opens the smithy, which the beta switches off, and fixes what stops it from working there: the
 -- smith's menu opens after their beta line, weapon tree slots the beta has no weapon for are
 -- hidden, the forging cutscene the beta can't load is skipped, and the facility menu no longer
--- covers the forge screen. Optionally makes the beta's master rank demo gear, or all forging,
--- free. See SmithyUnlockedOBT/unlock.lua and SmithyUnlockedOBT/forge.lua.
+-- covers the forge screen. By default the beta's master rank demo gear and all forging are free,
+-- since the beta has no quests to earn materials with; both can be turned off in the menu. See
+-- SmithyUnlockedOBT/unlock.lua and SmithyUnlockedOBT/forge.lua.
 --
 -- Settings: REFramework menu -> "Smithy Unlocked (Ascendance OBT)". They are kept in
 -- reframework/data/SmithyUnlockedOBT/settings.json. Everything is in memory only: turning the

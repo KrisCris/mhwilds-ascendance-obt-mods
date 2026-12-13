@@ -268,14 +268,31 @@ end
 local function show(v) return v == nil and "(none)" or v end
 local function guid_str(lo, hi) return string.format("%016X%016X", hi, lo) end
 
--- A new managed string that the save data will own. It gets one permanent extra reference (for the
--- field it is written into); the old string in that field is left alone (a few leaked bytes).
+-- A new managed string that the save data will own. Writing the pointer into a field doesn't take a
+-- reference, so the string gets a permanent extra one, and the script also keeps it in kept_strings
+-- for the rest of the session: on some REFramework builds add_ref_permanent doesn't raise the count.
+-- Whether a write worked is checked by reading the field back, not by the count. The old string in
+-- that field is left alone (a few leaked bytes).
+local kept_strings = {}
+local ref_note_done = false
+local function ref_count(s)
+    local ok, n = pcall(s.get_reference_count, s)
+    return ok and n or nil
+end
 local function owned_str(text)
-    local s = sdk.create_managed_string(text)
-    if not s then error("could not create a string") end
-    local before = s:get_reference_count()
+    local ok, s = pcall(sdk.create_managed_string, text)
+    if not ok or not s then
+        error(string.format("could not create a string (%d characters)%s", utf8.len(text) or #text,
+            ok and "" or ": " .. tostring(s)))
+    end
+    local before = ref_count(s)
     if s.add_ref_permanent then s:add_ref_permanent() else s:add_ref() end
-    if s:get_reference_count() <= before then error("could not take a reference on a new string") end
+    kept_strings[#kept_strings + 1] = s
+    local after = ref_count(s)
+    if not ref_note_done and before and after and after <= before then
+        ref_note_done = true
+        L("note: new strings' reference count stays at %d here; the script keeps them alive instead", after)
+    end
     return s
 end
 
@@ -309,7 +326,10 @@ end
 
 local function snapshot_ids()
     local o = offs()
-    owned_str("BetaSaveImport check") -- fail now, not halfway through the import, if this can't work
+    -- fail now, not halfway through the import, if new strings can't be made or don't read back
+    if owned_str("BetaSaveImport check"):call("ToString") ~= "BetaSaveImport check" then
+        error("a new string reads back wrong")
+    end
     local sdm = sdk.get_managed_singleton("app.SaveDataManager")
     local sc = sys_common(sdm)
     if not sc then error("system save data not loaded") end
@@ -877,14 +897,15 @@ local function scrub_system(sc)
     local n = reset_record("block list", sc:get_field("_BlockUserList"))
     local sdr = sc:get_field("ServerDeleteRequest")
     if sdr then
-        local pending = 0
+        local pending, missed = 0, 0
         for i = 0, sdr:get_size() - 1 do
             if text_of(sdr:get_element(i)) ~= "NONE" then
                 sdr:write_qword(0x20 + 8 * i, owned_str("NONE"):get_address())
-                pending = pending + 1
+                if text_of(sdr:get_element(i)) == "NONE" then pending = pending + 1 else missed = missed + 1 end
             end
         end
         if pending > 0 then note("cleared %d pending base-game server delete requests", pending) end
+        if missed > 0 then note("couldn't clear %d base-game server delete requests (the new value didn't stick)", missed) end
         n = n + pending
     end
     return n

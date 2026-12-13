@@ -104,6 +104,7 @@ clean-up). The beta writes the result through its normal save path.
 - **1.0.2:** removes the photo panels and photo background from the imported hunter's name card. The
   photos aren't copied, so the beta showed "couldn't read the photo set in the hunter profile".
   The content guard fixes hunters imported with 1.0.0 or 1.0.1 the first time that message appears.
+  Step 2 no longer fails on some REFramework versions (could not take a reference on a new string).
 - **1.0.1:** imports one hunter, from any full-game slot, into beta slot 1 (the beta has one hunter
   slot). Before, each ticked slot went into the beta slot with the same number.
 - **1.0.0:** first release.

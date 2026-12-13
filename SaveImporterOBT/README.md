@@ -10,10 +10,6 @@ and backs up the beta's saves first.
 
 **Download:** [SaveImporterOBT-v1.0.0.zip](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SaveImporterOBT-v1.0.0)
 
-> [!WARNING]
-> At step 2 the game can stop responding for up to two minutes. Leave it running. Read the
-> [known issue](#known-issue) before you import.
-
 ## What it does
 
 - **Copies hunters from the full game.** Each full-game slot you tick goes into the beta slot with
@@ -63,8 +59,7 @@ Copy the `reframework` folder from the zip into the beta's game folder
    ![Step 1: find your save](images/step1.jpg)
 
 3. **Back up and load:** backs up the beta's saves, brings over your game settings and reads your
-   hunters. The game can stop responding for up to two minutes here; see the
-   [known issue](#known-issue).
+   hunters. This can take a minute or two.
 
    ![Step 2: back up and load](images/step2.jpg)
 
@@ -77,19 +72,14 @@ The Steam account number and the hunter and Palico names are blurred in these sc
 **Details and log** at the bottom of the window lists every change. The log leaves out online IDs
 and the Steam account number, so you can share it.
 
+**Restoring the backup by hand:** close the beta, then copy the files from
+`reframework/data/beta_save_backup/auto_<date>_<time>`, except `remotecache.vdf`, into
+`Steam\userdata\<your Steam ID>\3065170\remote\win64_save`. Steam uploads them at the next launch.
+
 ## Known issue
 
-- At step 2 the game can stop responding for up to two minutes. Leave it running, and don't click
-  or drag the importer window while it's frozen.
-- If Windows offers to end the program, don't. Close that box with its X.
-- In one test the game crashed shortly after this freeze (the game's own freeze watchdog). The
-  hunters were fine.
-- Before writing anything, the importer backs up the beta's saves to
-  `reframework/data/beta_save_backup/auto_<date>_<time>`. To restore them by hand, close the beta,
-  then copy those files, except `remotecache.vdf`, into
-  `Steam\userdata\<your Steam ID>\3065170\remote\win64_save`. Steam uploads them at the next launch.
-- The importer only reads the full game's save folder and never writes to it.
-- It needs the helper DLL, and the beta must be at its title screen.
+Step 2 can take a minute or two, and the game doesn't respond until it finishes. Wait for it, and
+don't click the window in the meantime.
 
 ## How it works
 

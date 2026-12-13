@@ -1,70 +1,50 @@
--- Vanilla Experience: the "Unlocks" page. Turns back on what the beta switches off but the full
--- game has. Loaded by VanillaExperience.lua.
+-- SmithyUnlockedOBT/unlock.lua: Smithy Unlocked (Ascendance OBT), a REFramework Lua mod for the
+-- Monster Hunter Wilds DLC beta. Loaded by SmithyUnlockedOBT.lua, which shows its settings.
 --
--- Hub facilities: every facility has a "disable in the open beta" flag in the game's facility
+-- Smithy access: every facility has a "disable in the open beta" flag in the game's facility
 -- data (app.user_data.FacilityData.cData._DisableAtOBT), and the beta's menu rules add a
 -- "beta" situation (cGUIMaskContentsManager SITUATION EXP_OBT_ROM) that seals some of their menus.
 -- A facility's NPC only offers its menu when NpcUtil.isEnableFacility passes, and that asks the
 -- mask manager about the facility's mask pattern: the game finds the pattern's row through
 -- _DataIndexTbl[pattern] and fails if any active situation's seal on that row isn't "enabled".
--- For each facility group turned on, this clears the flag and makes the beta situation leave that
--- facility's row alone (the row then follows the same rules as in the full game: online/offline,
--- during a quest, and so on). Both are changes to data in memory only; turning a group off, or
+-- With the smithy on, this clears the flag of both smithy entries and makes the beta situation
+-- leave their rows alone (the rows then follow the same rules as in the full game: online/offline,
+-- during a quest, and so on). Both are changes to data in memory only; turning the smithy off, or
 -- resetting scripts, puts the original values back. Nothing here is written to a save, but what
--- you buy, forge or eat in an unlocked facility is saved by the game as usual.
+-- you forge is saved by the game as usual.
 --
--- Facility talk: the beta loads NPC dialogue from its own trial catalog, which only covers the
--- facilities it keeps open, so the NPCs of the others only have a beta line ("Sorry, we're not
--- ready yet") and no dialogue that opens their menu. See "Facility talk" below.
+-- Facility talk: the beta loads NPC dialogue from its own trial catalog, which doesn't cover the
+-- smithy, so the smith only has a beta line ("Sorry, we're not ready yet") and no dialogue that
+-- opens the menu. See "Facility talk" below.
 --
--- Smithy data: with the Smithy on, VanillaExperience/forge.lua hides the weapon tree slots the
--- beta has no weapon for (the forge screen crashes on them); if "free_demo_gear" is on, it makes
--- the beta's master rank demo weapons and armor free to forge, and if "free_forging" is on, every
--- smithy recipe needs no materials and costs nothing. The beta can't load the smith's forging
--- cutscene, so a confirmed craft would wait for it forever; see "Smithing cutscene" below.
---
--- Map travel: with "travel" on, the world map opens outside a quest (in the Grand Hub too) and
--- travels to the regions that work in the beta: Oilwell Basin, the beta's new region, the Grand Hub
--- and the Training Area; see VanillaExperience/travel.lua.
+-- Smithy data: SmithyUnlockedOBT/forge.lua hides the weapon tree slots the beta has no weapon for
+-- (the forge screen crashes on them); if "free_demo_gear" is on, it makes the beta's master rank
+-- demo weapons and armor free to forge, and if "free_forging" is on, every smithy recipe needs no
+-- materials and costs nothing. The beta can't load the smith's forging cutscene, so a confirmed
+-- craft would wait for it forever; see "Smithing cutscene" below.
 
-local U = require("VanillaExperience.ui")
-local forge = require("VanillaExperience.forge")
-local travel = require("VanillaExperience.travel")
+local U = require("SmithyUnlockedOBT.ui")
+local forge = require("SmithyUnlockedOBT.forge")
 local C, para, em = U.C, U.para, U.em
 
-local M = { title = "Unlocks", log = {}, err = nil, free_demo_gear = true, free_forging = false, travel = false }
+local M = { log = {}, err = nil, free_demo_gear = true, free_forging = false }
 
 local function L(fmt, ...)
     local ok, s = pcall(string.format, fmt, ...)
     s = os.date("[%H:%M:%S] ") .. (ok and s or tostring(fmt))
     M.log[#M.log + 1] = s
     if #M.log > 40 then table.remove(M.log, 1) end
-    log.info("[VanillaExperience] " .. s)
+    log.info("[SmithyUnlockedOBT] " .. s)
 end
 
 ---------------------------------------------------------------------------------------------
--- Settings (reframework/data/VanillaExperience/unlocks.json)
+-- Settings (reframework/data/SmithyUnlockedOBT/settings.json)
 
-local CONFIG = "VanillaExperience/unlocks.json"
+local CONFIG = "SmithyUnlockedOBT/settings.json"
 
--- facility groups: ids are app.FacilityDef.ID values
+-- the smithy's facility entries (app.FacilityDef.ID: PROCESSING_SHOP, PROCESSING_SHOP_SIMPLE)
 local GROUPS = {
-    { id = "item_shop", label = "Item shop", ids = { 0 }, on = false,
-      what = "Buy items, ammo and coatings." },
-    { id = "smithy", label = "Smithy", ids = { 6, 7 }, on = false,
-      what = "Forge and upgrade weapons and armor." },
-    { id = "food", label = "Canteen and grill", ids = { 2, 3, 10, 30 }, on = false,
-      what = "Meals before a hunt, dining invitations and the grill." },
-    { id = "trade", label = "Support ship and trading", ids = { 12, 4, 8, 9, 11 }, on = false,
-      what = "The support ship, bartering, and trading and gathering with the Moribas." },
-    { id = "support", label = "Support desk", ids = { 5, 13, 28 }, on = false,
-      what = "Bounties, Palico support and the fishing counter." },
-    { id = "workshop", label = "Workshop", ids = { 19, 20 }, on = false,
-      what = "Smelting and alchemy." },
-    { id = "hub_extras", label = "Other hub counters", ids = { 14, 15, 16, 17, 21, 22, 23, 24, 25 }, on = false,
-      what = "Squad counter, messenger, training area, camp foreman, Poogie, arena, barrel bowling, Seikret customizing, guide change." },
-    { id = "suite", label = "Private suite and its rooms", ids = { 31, 32, 33, 34, 35, 36, 37 }, on = false,
-      what = "These need areas the beta may not ship. Experimental." },
+    { id = "smithy", label = "Smithy", ids = { 6, 7 }, on = true },
 }
 M.GROUPS = GROUPS
 
@@ -79,11 +59,10 @@ local function load_config()
     end
     if type(cfg.free_demo_gear) == "boolean" then M.free_demo_gear = cfg.free_demo_gear end
     if type(cfg.free_forging) == "boolean" then M.free_forging = cfg.free_forging end
-    if type(cfg.travel) == "boolean" then M.travel = cfg.travel end
 end
 
 local function save_config()
-    local cfg = { free_demo_gear = M.free_demo_gear, free_forging = M.free_forging, travel = M.travel }
+    local cfg = { free_demo_gear = M.free_demo_gear, free_forging = M.free_forging }
     for _, g in ipairs(GROUPS) do cfg[g.id] = g.on end
     pcall(json.dump_file, CONFIG, cfg)
 end
@@ -216,17 +195,7 @@ local function sync()
             end
         end
     end
-    if M.travel then
-        open_row(mm, travel.MASK_PATTERN, travel.MASK_FIXED, "map travel")
-        keep_masks[travel.MASK_PATTERN] = true
-    end
     restore_seals(keep_masks)
-    local okt, tmsg = pcall(travel.sync, M.travel)
-    if not okt then
-        if M.err ~= tostring(tmsg) then M.err = tostring(tmsg) L("map travel error: %s", M.err) end
-    elseif tmsg then
-        L("%s", tmsg)
-    end
     local smithy = group("smithy").on
     local okf, msg = pcall(forge.sync, smithy, smithy and M.free_demo_gear, smithy and M.free_forging)
     if not okf then
@@ -247,7 +216,6 @@ local function restore_all()
     applied = {}
     restore_seals({})
     pcall(forge.restore_all)
-    pcall(travel.restore_all)
 end
 
 re.on_script_reset(function() pcall(restore_all) end)
@@ -266,7 +234,7 @@ re.on_frame(function()
         local n, m = 0, 0
         for _ in pairs(applied) do n = n + 1 end
         for _ in pairs(seal) do m = m + 1 end
-        L("hub facilities: %d beta flags cleared, %d menu rows opened", n, m)
+        L("smithy: %d beta flags cleared, %d menu rows opened", n, m)
     end
     dirty = not r
     -- re-check now and then: the game can reload its data (title screen, loading a hunter)
@@ -556,76 +524,38 @@ function M.set_free_demo_gear(on)
     L("master rank demo gear free to forge: %s", on and "on" or "off")
 end
 
-function M.set_travel(on)
-    if M.travel == on then return end
-    M.travel = on
-    dirty = true
-    save_config()
-    L("map travel: %s", on and "on" or "off")
-end
-
 ---------------------------------------------------------------------------------------------
--- Page
-
-local function group_names(g)
-    local t = {}
-    for _, id in ipairs(g.ids) do
-        local f = fac[id]
-        if f and f.name and f.name ~= "" then t[#t + 1] = f.name end
-    end
-    return table.concat(t, ", ")
-end
+-- Settings in the REFramework menu (drawn by SmithyUnlockedOBT.lua)
 
 function M.draw()
-    U.heading("Turn back on what the beta switched off", C.text, 1.35)
-    para("Restores parts of the full game that this beta turns off on purpose. Changes apply right away and are kept for next time. Some facilities only appear after you next enter the Grand Hub.", C.muted)
-    para("If a facility's NPC only says the beta's \"not ready\" line, talk to them as usual: the menu opens when the line ends.", C.muted)
-    imgui.spacing()
-    U.card_begin("facilities")
-    U.heading("Hub facilities")
-    if not ready then para("Waiting for the game to finish loading...", C.warn) end
-    for _, g in ipairs(GROUPS) do
+    local g = group("smithy")
+    local changed, v = imgui.checkbox("Unlock the smithy##smithy_on", g.on)
+    if changed then M.set_group(g, v) end
+    imgui.indent(em() * 1.8)
+    para("Talk to the smith as usual: when their \"not ready yet\" line ends, the smithy menu opens. Forging and upgrading work as in the full game. The forging cutscene, which the beta can't load, is skipped.", C.muted)
+    if g.on and not ready then para("Waiting for the game to finish loading...", C.warn) end
+    if g.on and forge.status then para(forge.status .. ", so the weapon trees open without crashing.", C.muted) end
+    imgui.unindent(em() * 1.8)
+    if g.on then
         imgui.spacing()
-        local changed, v = imgui.checkbox(g.label .. "##grp_" .. g.id, g.on)
-        if changed then M.set_group(g, v) end
+        local ch, dv = imgui.checkbox("Master rank demo gear is free to forge##free_demo_gear", M.free_demo_gear)
+        if ch then M.set_free_demo_gear(dv) end
         imgui.indent(em() * 1.8)
-        para(g.what, C.muted)
-        local names = group_names(g)
-        if names ~= "" then para("In game: " .. names, C.muted) end
-        if g.id == "smithy" and g.on then
-            if forge.status then para(forge.status .. ", so the weapon trees open without crashing.", C.muted) end
-            local ch, v = imgui.checkbox("Master rank demo gear is free to forge##free_demo_gear", M.free_demo_gear)
-            if ch then M.set_free_demo_gear(v) end
-            para("A hunter imported from the full game doesn't have the beta's demo weapons and EX armor. Each demo weapon is at the end of the first row of its weapon tree; the armor is on the master rank tab. No materials, no cost.", C.muted)
-            local chf, vf = imgui.checkbox("Everything at the smithy is free##free_forging", M.free_forging)
-            if chf then M.set_free_forging(vf) end
-            para("Every weapon, armor piece, Palico item and kinsect needs no materials and costs no zenny, and so do armor upgrades. Recipes still unlock as usual. Off puts the costs back.", C.muted)
-        end
+        para("The beta's master rank weapons and EX armor have no recipes, and a hunter imported from the full game doesn't have them. Each demo weapon is at the end of the first row of its weapon tree; the armor is on the master rank tab. No materials, no cost.", C.muted)
+        imgui.unindent(em() * 1.8)
+        imgui.spacing()
+        local chf, fv = imgui.checkbox("Everything at the smithy is free##free_forging", M.free_forging)
+        if chf then M.set_free_forging(fv) end
+        imgui.indent(em() * 1.8)
+        para("Every weapon, armor piece, Palico item and kinsect needs no materials and costs no zenny, and so do armor upgrades. Recipes still unlock as usual. Off puts the costs back.", C.muted)
         imgui.unindent(em() * 1.8)
     end
-    U.card_end("facilities")
-    imgui.spacing()
-    U.card_begin("travel")
-    U.heading("Map travel")
-    local cht, vt = imgui.checkbox("Travel from the world map outside a quest##travel", M.travel)
-    if cht then M.set_travel(vt) end
-    imgui.indent(em() * 1.8)
-    para("Open the world map anywhere, the Grand Hub included, and pick a region and camp to travel there, as in the full game. Only the regions that work in the beta are on the map: Oilwell Basin, the beta's new region, the Grand Hub and the Training Area. The other regions are missing from the beta or crash it.", C.muted)
-    if M.travel and travel.status then para(travel.status, C.muted) end
-    imgui.unindent(em() * 1.8)
-    U.card_end("travel")
     if M.err then para("Error: " .. M.err, C.err) end
     imgui.spacing()
-    if imgui.tree_node("Unlock log") then
+    if imgui.tree_node("Log##SmithyUnlockedOBTLog") then
         for _, line in ipairs(M.log) do para(line, C.muted) end
         imgui.tree_pop()
     end
-end
-
-function M.summary()
-    local n = 0
-    for _, g in ipairs(GROUPS) do if g.on then n = n + 1 end end
-    return string.format("%d facility groups turned back on%s", n, M.travel and ", map travel on" or ""), C.muted
 end
 
 return M

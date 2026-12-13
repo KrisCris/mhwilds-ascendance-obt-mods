@@ -1,5 +1,5 @@
--- Vanilla Experience: smithy data fixes. Loaded by VanillaExperience/unlocks.lua, which calls
--- sync() while the Smithy group is on and restore_all() when it is turned off or scripts reset.
+-- Smithy Unlocked (Ascendance OBT): smithy data fixes. Loaded by SmithyUnlockedOBT/unlock.lua,
+-- which calls sync() while the smithy is on and restore_all() when it is turned off or scripts reset.
 --
 -- Weapon trees: the beta ships the full game's weapon trees but not the weapons and recipes of
 -- many of their slots. The forge screen (app.GUI080101.setDispWeaponType) builds an

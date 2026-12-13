@@ -1,9 +1,10 @@
--- Vanilla Experience: map travel, part of the "Unlocks" page. Loaded by unlocks.lua.
+-- MapTravelOBT/travel.lua: Map Travel (Ascendance OBT), a REFramework Lua mod for the Monster
+-- Hunter Wilds DLC beta. Loaded by MapTravelOBT.lua, which shows its setting.
 --
 -- In the full game the world map opens outside a quest, in the Grand Hub too, and picking a region
 -- on it travels there. The beta seals that: MapUtil.isCanOpenWorldMap asks the menu rules about
--- pattern MASK_033, and the beta's own situation (_Situation_ExpOBT) disables that row. unlocks.lua
--- opens the row the same way it opens facility menus (MASK_PATTERN and MASK_FIXED below).
+-- pattern MASK_033, and the beta's own situation (_Situation_ExpOBT) disables that row.
+-- MapTravelOBT.lua makes the beta situation leave that row alone (MASK_PATTERN and MASK_FIXED below).
 --
 -- Which regions the map offers. Most of the base game's regions don't work in the beta: their
 -- scenes are missing, or (Windward Plains) the region loads but crashes soon after. While travel is
@@ -232,7 +233,7 @@ re.on_frame(function()
     local ok, err = pcall(watch_map_cursor)
     if not ok then
         nav.held, nav.dir = 0, 0
-        if T.nav_err ~= tostring(err) then T.nav_err = tostring(err) log.info("[VanillaExperience] map cursor error: " .. T.nav_err) end
+        if T.nav_err ~= tostring(err) then T.nav_err = tostring(err) log.info("[MapTravelOBT] map cursor error: " .. T.nav_err) end
     end
 end)
 

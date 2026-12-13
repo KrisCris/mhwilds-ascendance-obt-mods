@@ -1,5 +1,5 @@
--- VanillaExperience/import.lua: the "Import a save" page of Vanilla Experience
--- (REFramework Lua mod for the Monster Hunter Wilds DLC beta). Loaded by VanillaExperience.lua.
+-- SaveImporterOBT/import.lua: Save Importer (Ascendance OBT), a REFramework Lua mod for the
+-- Monster Hunter Wilds DLC beta. Loaded by SaveImporterOBT.lua, which draws its window.
 --
 -- Imports a base-game save (system settings + hunters) into the beta, using the beta's own
 -- "old save -> per-character slots" converter (app.SaveDataManager.cFlow_LoadAndSplitUserCharSlot).
@@ -14,8 +14,8 @@
 --     files are read straight from disk. Writing goes back through the normal Steam path, and the
 --     game stamps the beta verification fields itself when it writes.
 --
--- Usage: at the beta's title screen, open the REFramework menu, then "Vanilla Experience" ->
--- "Open the window" -> "Import a save". The page walks through four steps:
+-- Usage: at the beta's title screen, open the REFramework menu, then "Save Importer (Ascendance
+-- OBT)" -> "Open the window". The window walks through four steps:
 --   1. Find your save: "Choose folder..." opens a Windows folder picker at the base game's save
 --      folder (Steam\userdata\<id>\2246340\remote\win64_save). The mod checks that
 --      data00-1.bin (settings) and data001Slot.bin (hunters) are there and copies them to
@@ -87,7 +87,7 @@ local function L(fmt, ...)
     s = os.date("[%H:%M:%S] ") .. (ok and s or tostring(fmt))
     state.log[#state.log + 1] = s
     if #state.log > 40 then table.remove(state.log, 1) end
-    log.info("[VanillaExperience] " .. s)
+    log.info("[SaveImporterOBT] " .. s)
 end
 
 -- the status shown in the window; tone (info / ok / warn / error) and title colour and head it
@@ -1336,7 +1336,7 @@ local function progress_info()
     return nil
 end
 
-local U = require("VanillaExperience.ui")
+local U = require("SaveImporterOBT.ui")
 local C, TONE, em = U.C, U.TONE, U.em
 local para, heading, right_tag, button = U.para, U.heading, U.right_tag, U.button
 local card_begin, card_end = U.card_begin, U.card_end
@@ -1406,7 +1406,7 @@ local function draw_progress()
     imgui.pop_style_color(1)
     if secs >= 3 then imgui.text_colored(string.format("%d s on this step", secs), C.muted) end
     if state.stage == "loading" or switching_back() then
-        para("The game can stop responding for up to two minutes around this step. That's normal: leave it running and don't close it.", C.warn)
+        para("The game can stop responding for up to two minutes at this step. Leave it running, and don't click or drag this window until it responds again.", C.warn)
     elseif secs >= 5 then
         para("The game can stop responding for a moment while it saves. Let it finish.", C.warn)
     end
@@ -1459,15 +1459,20 @@ local function draw_source_card(now)
         if helper.pending and helper.pending.op == "pick" then
             para("A folder picker is open. Choose the folder there, then press \"Use this folder\".", C.warn)
         elseif idle and not state.finished then
-            imgui.spacing()
-            if button(source.ok and "Choose another folder..." or "Choose folder...", not helper.pending, not source.ok) then
-                helper_send("pick", source.folder or (helper.info and helper.info.base_default) or "", take_source)
-            end
+            -- a save in the usual Steam folder is the likely choice: its button comes first, in green,
+            -- and the folder picker becomes the plain one
             local def = helper.info and helper.info.base_default
-            if def and helper.info.base_default_ok and not (source.ok and source.folder == def) then
+            local offer_def = def and helper.info.base_default_ok and not (source.ok and source.folder == def)
+            if offer_def and not source.ok then para("Found a save in the usual Steam folder.", C.ok) end
+            imgui.spacing()
+            if offer_def then
+                if button("Use the usual Steam folder", not helper.pending, "go") then helper_send("check", def, take_source, 30) end
                 imgui.same_line()
-                if button("Use the usual Steam folder", not helper.pending, false) then helper_send("check", def, take_source, 30) end
-            elseif source.folder and not source.checked then
+            end
+            if button(source.ok and "Choose another folder..." or "Choose folder...", not helper.pending, not source.ok and not offer_def) then
+                helper_send("pick", source.folder or def or "", take_source)
+            end
+            if not offer_def and source.folder and not source.checked then
                 imgui.same_line()
                 if button("Check this folder", not helper.pending, false) then helper_send("check", source.folder, take_source, 30) end
             end

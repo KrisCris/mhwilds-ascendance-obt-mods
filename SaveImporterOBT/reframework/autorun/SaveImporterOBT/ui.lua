@@ -1,5 +1,5 @@
--- Vanilla Experience: shared window look and small layout helpers.
--- Loaded with require("VanillaExperience.ui"); see VanillaExperience.lua.
+-- Save Importer (Ascendance OBT): the window's look and small layout helpers.
+-- Loaded with require("SaveImporterOBT.ui"); see SaveImporterOBT.lua.
 
 local U = { card_h = {}, wrap = {}, wrap_n = 0 }
 
@@ -15,6 +15,7 @@ end
 local C = {
     text = 0xFFF2EEEC, muted = 0xFFB4AAA4,
     accent = 0xFFC2782E, accent_hi = 0xFFD98E40, accent_lo = 0xFFA86424,
+    go = 0xFF3C8A3A, go_hi = 0xFF4AA348, go_lo = 0xFF2F702E,
     ok = 0xFF7ED67A, warn = 0xFF4FC4F2, err = 0xFF6E6EF2,
     card = 0xFF2E2925, card_border = 0xFF4A423C,
     step_now = 0xFFC2782E, step_done = 0xFF3F6B37, step_next = 0xFF3A3632,
@@ -94,13 +95,15 @@ function U.right_tag(text, color)
     imgui.text_colored(text, color)
 end
 
--- a button; primary ones are filled with the accent colour. Returns true when pressed and enabled.
+-- a button; primary ones are filled with the accent colour, and primary = "go" fills it green
+-- (the choice the mod recommends). Returns true when pressed and enabled.
 function U.button(label, enabled, primary)
     if not enabled then imgui.begin_disabled(true) end
     if primary then
-        imgui.push_style_color(21, C.accent)
-        imgui.push_style_color(22, C.accent_hi)
-        imgui.push_style_color(23, C.accent_lo)
+        local go = primary == "go"
+        imgui.push_style_color(21, go and C.go or C.accent)
+        imgui.push_style_color(22, go and C.go_hi or C.accent_hi)
+        imgui.push_style_color(23, go and C.go_lo or C.accent_lo)
     end
     imgui.push_style_var(11, Vector2f.new(em() * 0.9, em() * 0.4)) -- FramePadding
     local pressed = imgui.button(label)

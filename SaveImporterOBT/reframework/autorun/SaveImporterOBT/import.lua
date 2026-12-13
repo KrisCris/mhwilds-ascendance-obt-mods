@@ -26,7 +26,9 @@
 --   3. Choose a hunter: tick the base game hunter to import. It goes into beta slot 1, which must
 --      already hold a beta hunter (its online IDs are kept). Optionally give it new names, then
 --      press Import. Cancel restores the backup.
---   4. Import: when it reports success, quit and restart the beta.
+--   4. Import: when it reports success, start the game from the title screen (no restart needed:
+--      Start keeps only the current hunter, beta slot 1, and drops the full game's other hunters,
+--      which were loaded but never written). One import per game session.
 --   Steps 1 and 2 use the BetaSaveImportHelper plugin (reframework/plugins). Without it, copy the
 --   two files into reframework/data/save_import/ yourself and back up the beta's saves first.
 --   Keep this mod installed afterwards: its content guard (below) repairs base-game references the
@@ -1131,6 +1133,12 @@ local function on_save_flow_end(r)
         if state.chosen[i] and not ids.applied[i] then missing[#missing + 1] = "slot " .. (i + 1) end
     end
     if #missing > 0 then L("ID carry-over NOT applied to: %s", table.concat(missing, ", ")) end
+    -- Start (TitleController.cTitleMenu -> releaseUnusedUserCharSlotsMemoryData) keeps only the slot
+    -- at _CurrentUserDataIndex; the import doesn't change it, so it should still be beta slot 1
+    local okc, cur = pcall(function()
+        return sdk.get_managed_singleton("app.SaveDataManager"):get_field("_CurrentUserDataIndex")
+    end)
+    L("after the import: current hunter slot index %s (beta slot 1 is %d)", okc and tostring(cur) or "unknown", TARGET)
     local renamed = 0
     for _ in pairs(rename.done) do renamed = renamed + 1 end
     if #missing > 0 then
@@ -1140,7 +1148,7 @@ local function on_save_flow_end(r)
         set_status("The hunter was imported, but the new names were not applied (see Details and log). Rename in the game, or import again.",
             "warn", "Imported without the new names")
     else
-        set_status("Quit the beta and start it again to play the imported hunter.", "ok", "Import finished")
+        set_status("Start the game from the title screen to play the imported hunter.", "ok", "Import finished")
     end
 end
 
@@ -1634,7 +1642,7 @@ local function draw_banner()
     card_begin("banner", tone.bg, tone.fg)
     heading(state.tone_title or tone.title, tone.fg)
     para(state.status)
-    if state.finished then para("To import another hunter, restart the beta first.", C.muted) end
+    if state.finished then para("The window does one import per game session: to import another hunter, restart the beta first.", C.muted) end
     card_end("banner")
     imgui.spacing()
 end

@@ -72,7 +72,7 @@ Copy the `reframework` folder from the zip into the beta's game folder
    ![Step 2: back up and load](images/step2.jpg)
 
 4. **Choose a hunter** and **Import.** It goes into beta slot 1. When it says the import finished,
-   quit and restart the beta.
+   start the game from the title screen to play it. To import another hunter, restart the beta first.
 
    ![Step 3: choose the hunter](images/step3.jpg)
 
@@ -107,6 +107,7 @@ clean-up). The beta writes the result through its normal save path.
   and players reported a black screen at start or a crash entering a lobby. The content guard
   removes such photos from hunters imported with 1.0.0 or 1.0.1 when the save loads.
   Step 2 no longer fails on some REFramework versions (could not take a reference on a new string).
+  After an import you can start the game straight from the title screen; no restart needed.
 - **1.0.1:** imports one hunter, from any full-game slot, into beta slot 1 (the beta has one hunter
   slot). Before, each ticked slot went into the beta slot with the same number.
 - **1.0.0:** first release.

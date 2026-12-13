@@ -104,7 +104,7 @@ clean-up). The beta writes the result through its normal save path.
 
 - **1.0.2:** removes the photo panels and photo background from the imported hunter's name card. The
   photos aren't copied, so the beta showed "couldn't read the photo set in the hunter profile",
-  and players reported a black screen at start or a crash entering a lobby. The content guard
+  and players reported a black screen at start or a crash entering a lobby. The mod
   removes such photos from hunters imported with 1.0.0 or 1.0.1 when the save loads.
   Step 2 no longer fails on some REFramework versions (could not take a reference on a new string).
   After an import you can start the game straight from the title screen; no restart needed.

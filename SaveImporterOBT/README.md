@@ -20,13 +20,13 @@ and backs up the beta's saves first.
 - **Strips the full game's online and social data:** recently met hunters, viewed name cards, the
   follow and block lists, other players in your quest records and rankings, squad IDs and similar
   server data. Your progress, name card, settings and your own record times stay.
-- **Resets charm references.** The beta has no weapon charms, and one it doesn't know crashes it,
-  so charms are set to "no charm". Layered armor the beta can't draw is reset too.
+- **Removes pendants.** The beta has no pendants, and one it doesn't know crashes it, so any
+  pendant on your weapon is removed. Layered armor the beta can't draw is reset too.
 - **Backs up first.** Step 2 copies the beta's saves to
   `reframework/data/beta_save_backup/auto_<date>_<time>` before anything changes, and
   "Cancel and restore my beta saves" puts them back.
 - **Content guard.** While installed, it repairs full-game data the beta can't use after every save
-  load, such as weapon charms and Seikret outfits the beta lacks (those crash it at the title screen).
+  load, such as pendants and Seikret outfits the beta lacks (those crash it at the title screen).
 
 The importer only reads the full game's save folder and never writes to it.
 

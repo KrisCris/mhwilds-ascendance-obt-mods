@@ -22,7 +22,7 @@
   所以会把它们移除。可以在测试版里重新设置照片。
 - **先备份。** 第 2 步在改动任何东西之前，把测试版存档复制到
   `reframework/data/beta_save_backup/auto_<日期>_<时间>`，"Cancel and restore my beta saves"可以把它们恢复回去。
-- **内容保护。** 安装期间，每次读取存档后都会修复测试版用不了的正式版数据，比如武器挂饰，
+- **每次读取存档时修复。** 安装期间，模组每次读取存档后都会修复测试版用不了的正式版数据，比如武器挂饰，
   以及测试版缺少的鹭鹰龙外观（它们会让测试版在标题画面崩溃）。
   在游戏联网之前，它还会移除照片文件不在测试版存档文件夹里的猎人简介照片，这样可以修复用 1.0.0 或 1.0.1 导入的猎人。
 
@@ -35,7 +35,7 @@
 - Steam 上的《怪物猎人 荒野》"Ascendance" 测试版，以及你的正式版存档
   （`Steam\userdata\<你的 Steam ID>\2246340\remote\win64_save` 里的 `data00-1.bin` 和 `data001Slot.bin`）。
 - [REFramework](https://github.com/praydog/REFramework)。已在 v1.5.9.1（build 725）上测试。
-- 辅助插件 `reframework/plugins/BetaSaveImportHelper.dll`，压缩包里已经带了。它负责打开文件夹选择器、复制存档和备份，并为内容保护列出测试版的存档文件。
+- 辅助插件 `reframework/plugins/BetaSaveImportHelper.dll`，压缩包里已经带了。它负责打开文件夹选择器、复制存档和备份，并列出测试版的存档文件，供模组检查猎人简介照片。
   想从源码编译的话，运行 `reframework/plugins_src/BetaSaveImportHelper/build.cmd`（需要装有 C++ 工作负载的
   Visual Studio 2022 或更新版本；编译时要关闭游戏）。
 

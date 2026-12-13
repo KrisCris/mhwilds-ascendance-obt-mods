@@ -28,10 +28,10 @@ and backs up the beta's saves first.
 - **Backs up first.** Step 2 copies the beta's saves to
   `reframework/data/beta_save_backup/auto_<date>_<time>` before anything changes, and
   "Cancel and restore my beta saves" puts them back.
-- **Content guard.** While installed, it repairs full-game data the beta can't use after every save
-  load, such as pendants and Seikret outfits the beta lacks (those crash it at the title screen).
-  It also removes name card photos whose files aren't in the beta's save folder, before the game
-  goes online. That fixes hunters imported with 1.0.0 or 1.0.1.
+- **Repairs on every load.** While installed, the mod repairs full-game data the beta can't use
+  after every save load, such as pendants and Seikret outfits the beta lacks (those crash it at the
+  title screen). It also removes name card photos whose files aren't in the beta's save folder,
+  before the game goes online. That fixes hunters imported with 1.0.0 or 1.0.1.
 
 The importer only reads the full game's save folder and never writes to it.
 
@@ -44,8 +44,8 @@ The importer only reads the full game's save folder and never writes to it.
   `data001Slot.bin`).
 - [REFramework](https://github.com/praydog/REFramework). Tested with v1.5.9.1 (build 725).
 - The helper plugin `reframework/plugins/BetaSaveImportHelper.dll`, which is in the zip. It opens
-  the folder picker, copies the save, makes the backup and lists the beta's save files for the
-  content guard. To build it from source instead, run
+  the folder picker, copies the save, makes the backup and lists the beta's save files, so the mod
+  can check name card photos. To build it from source instead, run
   `reframework/plugins_src/BetaSaveImportHelper/build.cmd` (needs Visual Studio 2022 or newer with
   the C++ workload; the game must be closed).
 

@@ -8,6 +8,10 @@
 //   check    are data00-1.bin (settings) and data001Slot.bin (hunters) in that folder?
 //            If so, copy them to reframework/data/save_import/ for the importer.
 //            The base game's folder is only ever read.
+//            A save only loads under the Steam ID that wrote it. When another Steam account
+//            than the one the beta plays as wrote these, the two copies are re-signed for the
+//            beta's account (mandarin.h). The account that wrote them is found from the folder's
+//            Steam\userdata\<account>\, or else by trying every account number.
 //   backup   copy the beta's save files to reframework/data/beta_save_backup/auto_<date>_<time>/
 //   restore  copy a backup made by "backup" back into the folder it came from ("to")
 //   pick_beta  folder picker for the beta's save folder, for when it isn't found (below)
@@ -46,12 +50,14 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "reframework/API.h"
+#include "mandarin.h"
 
 namespace fs = std::filesystem;
 
@@ -67,6 +73,28 @@ fs::path g_steam_dir, g_user_dir;       // Steam\, Steam\userdata\<account>\
 // ------------------------------------------------------------------------------------------
 // small helpers
 // ------------------------------------------------------------------------------------------
+// Steam account numbers hidden: ...\userdata\<account>\... (also with JSON's "\\") and SteamID64s
+std::string mask_accounts(std::string s) {
+    std::string low = s;
+    for (auto& c : low) c = (char)tolower((unsigned char)c);
+    for (size_t at = low.find("userdata"); at != std::string::npos; at = low.find("userdata", at + 8)) {
+        size_t i = at + 8;
+        while (i < s.size() && (s[i] == '\\' || s[i] == '/')) i++;
+        size_t b = i;
+        while (i < s.size() && isdigit((unsigned char)s[i])) i++;
+        if (b > at + 8 && i > b) {
+            s.replace(b, i - b, "***");
+            low.replace(b, i - b, "***");
+        }
+    }
+    for (size_t at = s.find("7656119"); at != std::string::npos; at = s.find("7656119", at + 1)) {
+        size_t i = at;
+        while (i < s.size() && isdigit((unsigned char)s[i])) i++;
+        if (i - at == 17) s.replace(at + 7, 10, "**********");
+    }
+    return s;
+}
+
 void logf(const char* fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -74,7 +102,7 @@ void logf(const char* fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     if (g_param && g_param->functions && g_param->functions->log_info) {
-        g_param->functions->log_info("[BetaSaveImportHelper] %s", buf);
+        g_param->functions->log_info("[BetaSaveImportHelper] %s", mask_accounts(buf).c_str());
     }
 }
 
@@ -216,6 +244,10 @@ void find_steam() {
 using SteamUserFn = void* (__cdecl*)();
 using GetUserDataFolderFn = bool(__cdecl*)(void* user, char* buf, int size);
 
+const char* const STEAM_USER_ACCESSORS[] = {
+    "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v020",
+};
+
 // Asks the game's steam_api64.dll (only if the game loaded it) for the app's user data folder.
 // 1 = answered, 0 = no answer, -1 = the call faulted. No C++ objects in here (SEH).
 int steam_user_data_folder(char* buf, int size) {
@@ -223,11 +255,8 @@ int steam_user_data_folder(char* buf, int size) {
     if (!api) return 0;
     auto get = reinterpret_cast<GetUserDataFolderFn>(GetProcAddress(api, "SteamAPI_ISteamUser_GetUserDataFolder"));
     if (!get) return 0;
-    static const char* const ACCESSORS[] = {
-        "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v020",
-    };
     __try {
-        for (const char* name : ACCESSORS) {
+        for (const char* name : STEAM_USER_ACCESSORS) {
             auto user_fn = reinterpret_cast<SteamUserFn>(GetProcAddress(api, name));
             if (!user_fn) continue;
             void* user = user_fn();
@@ -464,7 +493,7 @@ void write_info(const std::string& chosen = "", bool ask_game = true) {
     Beta b = resolve_beta(chosen, ask_game);
     Files f = describe(base);
     std::error_code ec;
-    std::string j = "{\"version\":3"
+    std::string j = "{\"version\":4"   // 4: "check" answers whose save it is ("owner")
         ",\"steam\":" + jstr(u8(g_steam_dir)) +
         ",\"base_default\":" + jstr(u8(base)) +
         ",\"base_default_ok\":" + jbool(!base.empty() && f.settings && f.hunters) +
@@ -619,6 +648,209 @@ int pick_folder(fs::path start, fs::path& out,
 }
 
 // ------------------------------------------------------------------------------------------
+// whose save it is
+// A save only loads under the Steam ID that wrote it (mandarin.h). When the full game's save was
+// written by another Steam account than the one the beta plays as (another player's save, or a
+// beta started without Steam under another ID), "check" re-signs the two copies in save_import\
+// for the beta's account. A save of the beta's own account is left exactly as it is. Steam IDs
+// are never logged or sent to Lua.
+// ------------------------------------------------------------------------------------------
+using GetSteamIdFn = uint64_t(__cdecl*)(void* user);
+
+// The Steam ID the running game plays as (ISteamUser::GetSteamID through its steam_api64.dll).
+// 1 = answered, 0 = no answer, -1 = the call faulted. No C++ objects in here (SEH).
+int steam_user_id(uint64_t* out) {
+    HMODULE api = GetModuleHandleW(L"steam_api64.dll");
+    if (!api) return 0;
+    auto get = reinterpret_cast<GetSteamIdFn>(GetProcAddress(api, "SteamAPI_ISteamUser_GetSteamID"));
+    if (!get) return 0;
+    __try {
+        for (const char* name : STEAM_USER_ACCESSORS) {
+            auto user_fn = reinterpret_cast<SteamUserFn>(GetProcAddress(api, name));
+            if (!user_fn) continue;
+            void* user = user_fn();
+            if (!user) continue;
+            uint64_t id = get(user);
+            if (id) {
+                *out = id;
+                return 1;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return 0;
+}
+
+// the account in a ...\userdata\<account>\... path, as a SteamID64 (0 = none)
+uint64_t steam_id_in_path(const fs::path& p) {
+    std::wstring s = norm(p) + L"\\";
+    size_t at = s.find(L"\\userdata\\");
+    if (at == std::wstring::npos) return 0;
+    size_t b = at + 10, e = b;
+    while (e < s.size() && iswdigit(s[e])) e++;
+    if (e == b || e - b > 10 || s[e] != L'\\') return 0;
+    uint64_t account = std::stoull(s.substr(b, e - b));
+    return account && account <= 0xFFFFFFFFull ? mandarin::STEAM_BASE + account : 0;
+}
+
+// the Steam ID the beta plays as: the game's answer, else the account of its save folder in
+// Steam\userdata\ (how = "game" or "folder"); 0 = unknown
+uint64_t beta_steam_id(const fs::path& beta_dir, std::string& how) {
+    uint64_t id = 0;
+    int r = steam_user_id(&id);
+    if (r < 0) logf("asking the game's Steam API which account it plays as failed");
+    if (r == 1 && mandarin::is_account(id)) {
+        how = "game";
+        return id;
+    }
+    id = steam_id_in_path(beta_dir);
+    how = id ? "folder" : "";
+    return id;
+}
+
+bool read_bytes(const fs::path& p, std::vector<uint8_t>& out) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return true;
+}
+
+// p's content replaced by data (written next to it first)
+bool replace_bytes(const fs::path& p, const std::vector<uint8_t>& data) {
+    fs::path tmp = p;
+    tmp += L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(data.data()), (std::streamsize)data.size());
+        if (!f) return false;
+    }
+    return MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+// what a long request is doing, for Lua's progress bar (save_import/helper_progress.json)
+void write_progress(const std::string& id, const std::string& text, int permille) {
+    write_json(L"helper_progress.json", "{\"id\":" + jstr(id) + ",\"text\":" + jstr(text) +
+                                        ",\"permille\":" + std::to_string(permille) + "}");
+}
+
+// the account that wrote f, found by trying every account number (0 = none); all but two cores
+uint64_t search_owner(const mandarin::File& f, const std::string& id, const std::string& name) {
+    unsigned hw = std::thread::hardware_concurrency();
+    unsigned threads = hw > 2 ? hw - 2 : 1;
+    std::atomic<int> permille{ 0 };
+    std::atomic<bool> done{ false };
+    uint64_t found = 0;
+    const ULONGLONG t0 = GetTickCount64();
+    std::thread t([&] {
+        try { found = mandarin::find_owner(f, threads, &permille); } catch (...) {}
+        done = true;
+    });
+    while (!done) {
+        write_progress(id, "Finding which Steam account made " + name, permille.load());
+        Sleep(300);
+    }
+    t.join();
+    write_progress(id, "", 1000);
+    logf("tried every Steam account number on %s: %s (%.0f s, %u threads)", name.c_str(),
+         found ? "found the one that made it" : "none fits", (GetTickCount64() - t0) / 1000.0, threads);
+    return found;
+}
+
+struct Owner {
+    bool ok = true;         // false: the copies couldn't be made loadable (note says why)
+    std::string result;     // "same", "resigned", "unknown", "beta_unknown", "unreadable" or "error"
+    std::string found_by;   // "folder" or "search" (when resigned)
+    std::string note;
+};
+
+// whose the copies in save_import\ are; re-signed for the beta's account when another account
+// wrote them. base_dir = the folder they came from (step 1), beta_dir = the beta's save folder
+Owner settle_owner(const fs::path& base_dir, const fs::path& beta_dir, const std::string& id) {
+    Owner o;
+    std::string why, how;
+    mandarin::File f[2];
+    for (int i = 0; i < 2; i++) {
+        std::vector<uint8_t> raw;
+        if (!read_bytes(g_bridge_dir / SAVE_FILES[i].name, raw) || !mandarin::parse(std::move(raw), f[i], why)) {
+            o.result = "unreadable";
+            o.note = narrow(SAVE_FILES[i].name) + ": " + (why.empty() ? "couldn't be read" : why);
+            logf("couldn't tell whose save this is (%s); copied as it is", o.note.c_str());
+            return o;
+        }
+    }
+    const uint64_t beta = beta_steam_id(beta_dir, how);
+    if (!beta) {
+        o.result = "beta_unknown";
+        logf("couldn't tell which Steam account plays the beta; save copied as it is");
+        return o;
+    }
+    // the beta's own settings save should be that account's too (only logged)
+    std::error_code ec;
+    if (!beta_dir.empty()) {
+        for (auto& e : fs::directory_iterator(beta_dir, ec)) {
+            if (!e.is_regular_file(ec) || !is_beta_settings_name(e.path().filename().wstring())) continue;
+            std::vector<uint8_t> raw;
+            mandarin::File own;
+            if (read_bytes(e.path(), raw) && mandarin::parse(std::move(raw), own, why) && !mandarin::made_by(own, beta)) {
+                logf("note: the beta's own %s was saved under another Steam ID than the one it plays as now",
+                     u8(e.path().filename()).c_str());
+            }
+            break;
+        }
+    }
+    const bool same[2] = { mandarin::made_by(f[0], beta), mandarin::made_by(f[1], beta) };
+    if (same[0] && same[1]) {
+        o.result = "same";
+        logf("save made by the Steam account that plays the beta (%s)", how == "game" ? "as the game reports it" : "by its save folder");
+        return o;
+    }
+    const uint64_t in_path = steam_id_in_path(base_dir);
+    uint64_t owner[2] = {};
+    for (int i = 0; i < 2; i++) {
+        if (same[i]) continue;
+        const uint64_t other = owner[1 - i];
+        if (in_path && mandarin::made_by(f[i], in_path)) owner[i] = in_path;
+        else if (other && mandarin::made_by(f[i], other)) owner[i] = other;
+        else if ((owner[i] = search_owner(f[i], id, narrow(SAVE_FILES[i].name))) != 0) o.found_by = "search";
+        if (!owner[i]) {
+            o.result = "unknown";
+            logf("%s was saved by another Steam account and no account number fits; copied as it is",
+                 narrow(SAVE_FILES[i].name).c_str());
+            return o;
+        }
+        if (o.found_by.empty()) o.found_by = "folder";
+    }
+    // both re-signed and checked before either copy is replaced
+    std::vector<uint8_t> out[2];
+    for (int i = 0; i < 2; i++) {
+        if (same[i]) continue;
+        why.clear();
+        if (!mandarin::resign(f[i], owner[i], beta, out[i], why)) {
+            o.ok = false;
+            o.result = "error";
+            o.note = "Couldn't convert " + narrow(SAVE_FILES[i].name) + " for the Steam account that plays the beta: " + why;
+            logf("%s", o.note.c_str());
+            return o;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        if (same[i]) continue;
+        if (!replace_bytes(g_bridge_dir / SAVE_FILES[i].name, out[i])) {
+            o.ok = false;
+            o.result = "error";
+            o.note = "Couldn't write the converted " + narrow(SAVE_FILES[i].name) + ": " + last_error_text();
+            logf("%s", o.note.c_str());
+            return o;
+        }
+    }
+    o.result = "resigned";
+    logf("save made by another Steam account (found by %s); the copies in %s are re-signed for the account that plays the beta",
+         o.found_by == "search" ? "trying every account number" : "its folder", u8(g_bridge_dir).c_str());
+    return o;
+}
+
+// ------------------------------------------------------------------------------------------
 // operations
 // ------------------------------------------------------------------------------------------
 std::string op_check(const std::string& id, const std::string& op, const fs::path& dir, const std::string& chosen) {
@@ -653,6 +885,9 @@ std::string op_check(const std::string& id, const std::string& op, const fs::pat
         }
     }
     logf("save found in %s; copied to %s", u8(dir).c_str(), u8(g_bridge_dir).c_str());
+    Owner o = settle_owner(dir, beta, id);
+    tail += ",\"owner\":" + jstr(o.result) + ",\"owner_found_by\":" + jstr(o.found_by);
+    if (!o.ok) return head(id, op, "error", o.note) + tail + ",\"copied\":false}";
     return head(id, op, "ok", "Save found.") + tail + ",\"copied\":true}";
 }
 

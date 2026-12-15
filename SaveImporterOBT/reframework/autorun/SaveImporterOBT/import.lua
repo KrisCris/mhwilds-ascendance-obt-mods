@@ -19,7 +19,10 @@
 --   1. Find your save: "Choose folder..." opens a Windows folder picker at the base game's save
 --      folder (Steam\userdata\<id>\2246340\remote\win64_save). The mod checks that
 --      data00-1.bin (settings) and data001Slot.bin (hunters) are there and copies them to
---      reframework/data/save_import/. The base game's folder is only read.
+--      reframework/data/save_import/. The base game's folder is only read. A save only loads
+--      under the Steam ID that saved it: when another Steam account saved it (a friend's save,
+--      or a beta that runs under another Steam ID), the copies are converted for the account
+--      that plays the beta. The step says whose save it is (account numbers are never shown).
 --   2. Back up and load: backs up the beta's saves to
 --      reframework/data/beta_save_backup/auto_<date>_<time>/, imports the base game's settings,
 --      and reads its hunters. The import then waits for you. If the beta's save folder isn't
@@ -93,9 +96,14 @@ local state = {
     failed_before_choice = false,
 }
 
+-- a folder path (or any text) with the Steam account number hidden, for the log and the window
+local function shown_path(p)
+    return (tostring(p):gsub("([Uu][Ss][Ee][Rr][Dd][Aa][Tt][Aa][\\/]+)%d+", "%1***"))
+end
+
 local function L(fmt, ...)
     local ok, s = pcall(string.format, fmt, ...)
-    s = os.date("[%H:%M:%S] ") .. (ok and s or tostring(fmt))
+    s = shown_path(os.date("[%H:%M:%S] ") .. (ok and s or tostring(fmt)))
     state.log[#state.log + 1] = s
     if #state.log > 40 then table.remove(state.log, 1) end
     log.info("[SaveImporterOBT] " .. s)
@@ -103,16 +111,12 @@ end
 
 -- the status shown in the window; tone (info / ok / warn / error) and title colour and head it
 local function set_status(text, tone, title)
+    text = shown_path(text)
     state.status, state.tone, state.tone_title, state.tone_text = text, tone or "info", title, text
 end
 
 -- frames drawn so far (tells a game that stopped responding from one that was only waiting)
 local frames = 0
-
--- a folder path with the Steam account number hidden, for the log and the window
-local function shown_path(p)
-    return (tostring(p):gsub("([Uu][Ss][Ee][Rr][Dd][Aa][Tt][Aa][\\/])%d+([\\/])", "%1***%2"))
-end
 
 local SST = nil
 local function ss(m, ...)
@@ -158,14 +162,22 @@ end
 -- "beta="), then Steam's records, then the usual folder under %APPDATA% for a beta started
 -- without Steam. When none of these has its saves, step 2 offers the folder picker, or an import
 -- without a backup.
+--
+-- A save only loads under the Steam ID that wrote it. The plugin's "check" also tells whose save
+-- it is ("owner"): when another Steam account than the one the beta plays as saved it, the plugin
+-- re-signs its copies in save_import for the beta's account (the full game's files are only read).
+-- Finding that account can take a while; the plugin's helper_progress.json says how far it is.
 ---------------------------------------------------------------------------------------------
 local HELPER_REQ = IMPORT_DIR_REL .. "helper_request.txt"
 local HELPER_RES = IMPORT_DIR_REL .. "helper_result.json"
 local HELPER_INFO = IMPORT_DIR_REL .. "helper_info.json"
+local HELPER_PROGRESS = IMPORT_DIR_REL .. "helper_progress.json"
 local CONFIG = IMPORT_DIR_REL .. "import_config.json"
 
-local helper = { alive = nil, info = nil, pending = nil, seq = 0, info_at = 0 }
-local source = { folder = nil, ok = false, files = nil, message = nil, checked = false }
+local helper = { alive = nil, info = nil, pending = nil, seq = 0, info_at = 0, progress = nil }
+-- owner: whose save it is, from the plugin's check ("same", "resigned", "unknown", "beta_unknown",
+-- "unreadable"; nil from an older plugin)
+local source = { folder = nil, ok = false, files = nil, message = nil, checked = false, owner = nil }
 -- step 2: the beta save folder picker's last complaint, and the "import without a backup" question
 local beta_ui = { message = nil, asking = false }
 
@@ -213,11 +225,16 @@ local function helper_poll()
     local r = load_json(HELPER_RES)
     if r and r.id == p.id then
         helper.pending = nil
+        helper.progress = nil
         local ok, e = pcall(p.on_done, r)
         if not ok then L("helper %s answer handling failed: %s", p.op, tostring(e)) end
     elseif p.timeout and os.time() - p.since > p.timeout then
         helper.pending = nil
+        helper.progress = nil
         pcall(p.on_done, { status = "timeout", message = "the helper plugin didn't answer" })
+    elseif (p.op == "check" or p.op == "pick") and p.frames % 30 == 0 then
+        local g = load_json(HELPER_PROGRESS)
+        helper.progress = g and g.id == p.id and type(g.text) == "string" and g.text ~= "" and g or nil
     end
 end
 
@@ -234,9 +251,14 @@ local function take_source(r)
     source.folder = r.folder or source.folder
     source.files = r.files
     source.message = r.message
+    source.owner = type(r.owner) == "string" and r.owner ~= "" and r.owner or nil
     if source.ok then
         remember_folder(source.folder)
         L("base save found in %s", shown_path(source.folder))
+        if source.owner then
+            local by = type(r.owner_found_by) == "string" and r.owner_found_by ~= "" and (", found by " .. r.owner_found_by) or ""
+            L("whose save: %s%s", source.owner, by)
+        end
     else
         L("base save folder not usable: %s", tostring(r.message))
     end
@@ -1705,6 +1727,34 @@ local function account_of(p)
     return p and tostring(p):match("[Uu][Ss][Ee][Rr][Dd][Aa][Tt][Aa][\\/](%d+)[\\/]") or nil
 end
 
+-- whose save the checked folder holds, against the Steam account the beta plays as (the
+-- plugin's "owner"; account numbers are never shown)
+local OWNER_LINE = {
+    same = { "Saved by the Steam account that plays this beta.", "ok" },
+    resigned = { "Saved by another Steam account than the one that plays this beta. The mod converted its copy of this save for this beta's account; the full game's save isn't changed.", "ok" },
+    unknown = { "Saved by another Steam account than the one that plays this beta, and the mod couldn't tell which one, so it can't convert this save and it may not load. Check that this is the save you want.", "warn" },
+    beta_unknown = { "The mod couldn't tell which Steam account plays this beta. If this save is from another Steam account, it may not load.", "warn" },
+    unreadable = { "The mod couldn't tell which Steam account saved this, so it may not load in this beta.", "warn" },
+}
+
+local function owner_line()
+    if source.checked and source.owner then
+        local o = OWNER_LINE[source.owner]
+        if o then return o[1], C[o[2]] end
+        return nil
+    end
+    -- not checked yet with this plugin, or an older plugin: compare the Steam\userdata account folders
+    if source.checked or ((helper.info and helper.info.version or 0) < 4) then
+        local mine = account_of(source.folder)
+        local beta = helper.info and account_of(helper.info.beta_saves)
+        if mine and beta then
+            if mine == beta then return "Steam account: the one that plays this beta.", C.ok end
+            return "Steam account: not the one that plays this beta. Check that this is the save you want.", C.warn
+        end
+    end
+    return nil
+end
+
 local WORKING = { backup = true, loading = true, writing = true, cancelling = true, restoring = true }
 local STEPS = { "Find your save", "Back up and load", "Choose a hunter", "Import" }
 
@@ -1785,17 +1835,10 @@ local function draw_source_card(now)
         if source.folder then
             imgui.text_colored("Folder:", C.muted)
             imgui.same_line()
-            para(source.folder)
-            -- whose save this is: the Steam account folder of the source against the one that plays the beta
-            local mine = account_of(source.folder)
-            local beta = helper.info and account_of(helper.info.beta_saves)
-            if mine and beta then
-                if mine == beta then
-                    para("Steam account " .. mine .. ": the account that plays this beta.", C.ok)
-                else
-                    para("Steam account " .. mine .. ": not the account that plays this beta (" .. beta .. "). Check that this is the save you want.", C.warn)
-                end
-            end
+            para(shown_path(source.folder))
+            -- whose save this is, against the Steam account that plays the beta
+            local text, color = owner_line()
+            if text then para(text, color) end
         end
         if source.checked and source.files and imgui.begin_table("##files", 4, 8192) then -- SizingFixedFit
             for _, f in ipairs(source.files) do
@@ -1814,7 +1857,19 @@ local function draw_source_card(now)
             imgui.end_table()
         end
         if source.checked and source.message and not source.ok then para(source.message, C.err) end
-        if helper.pending and helper.pending.op == "pick" then
+        local busy = helper.pending and (helper.pending.op == "pick" or helper.pending.op == "check")
+        local g = helper.progress ---@type table?
+        if busy and g then
+            -- the plugin is finding which Steam account saved this (it tries every account number)
+            local frac = math.max(0, math.min(1, (tonumber(g.permille) or 0) / 1000))
+            para(tostring(g.text) .. "...", C.text)
+            imgui.push_style_color(43, C.accent) -- PlotHistogram
+            imgui.progress_bar(frac, Vector2f.new(-1, em() * 1.2), string.format("%d%%", math.floor(frac * 100 + 0.5)))
+            imgui.pop_style_color(1)
+            para("Another Steam account saved this. The mod is finding which one, so it can convert its copy for this beta's account. This can take a minute or two, and the game may run slower meanwhile.", C.muted)
+        elseif busy and helper.pending.op == "check" then
+            para("Checking the save...", C.muted)
+        elseif helper.pending and helper.pending.op == "pick" then
             para("A folder picker is open. Choose the folder there, then press \"Use this folder\".", C.warn)
         elseif idle and not state.finished then
             -- a save in the usual Steam folder is the likely choice: its button comes first, in green,
@@ -1824,7 +1879,7 @@ local function draw_source_card(now)
             if offer_def and not source.ok then para("Found a save in the usual Steam folder.", C.ok) end
             imgui.spacing()
             if offer_def then
-                if button("Use the usual Steam folder", not helper.pending, "go") then helper_send("check", def, take_source, 30) end
+                if button("Use the usual Steam folder", not helper.pending, "go") then helper_send("check", def, take_source, 300) end
                 imgui.same_line()
             end
             if button(source.ok and "Choose another folder..." or "Choose folder...", not helper.pending, not source.ok and not offer_def) then
@@ -1832,7 +1887,7 @@ local function draw_source_card(now)
             end
             if not offer_def and source.folder and not source.checked then
                 imgui.same_line()
-                if button("Check this folder", not helper.pending, false) then helper_send("check", source.folder, take_source, 30) end
+                if button("Check this folder", not helper.pending, false) then helper_send("check", source.folder, take_source, 300) end
             end
         end
     else
@@ -1867,7 +1922,7 @@ local function draw_beta_folder(idle)
     if dir then
         imgui.text_colored("Beta saves:", C.muted)
         imgui.same_line()
-        para(dir)
+        para(shown_path(dir))
         local line = BETA_HOW[how or ""] or "Found"
         if type(i.beta_modified) == "string" and i.beta_modified ~= "" then line = line .. ", last saved " .. i.beta_modified end
         para(line .. ".", C.muted)
@@ -2021,7 +2076,7 @@ local function draw_details()
     imgui.spacing()
     if not imgui.tree_node("Details and log") then return end
     if state.backup then para("Backup of the beta saves: " .. state.backup, C.muted) end
-    if state.backup_from then para("Backed up from: " .. state.backup_from, C.muted) end
+    if state.backup_from then para("Backed up from: " .. shown_path(state.backup_from), C.muted) end
     para(string.format("Content guard (repairs references the beta can't build, after every save load): %d save fixes, %d blocked builds since the game started.",
         #guard.fixes, guard.skipped), C.muted)
     if ui.err then para("Window error: " .. ui.err, C.err) end

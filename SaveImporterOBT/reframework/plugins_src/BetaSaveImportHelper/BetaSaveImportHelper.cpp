@@ -8,14 +8,29 @@
 //   check    are data00-1.bin (settings) and data001Slot.bin (hunters) in that folder?
 //            If so, copy them to reframework/data/save_import/ for the importer.
 //            The base game's folder is only ever read.
-//   backup   copy the beta's save files (Steam\userdata\<you>\3065170\remote\win64_save) to
-//            reframework/data/beta_save_backup/auto_<date>_<time>/
-//   restore  copy a backup made by "backup" back into the beta's save folder
+//   backup   copy the beta's save files to reframework/data/beta_save_backup/auto_<date>_<time>/
+//   restore  copy a backup made by "backup" back into the folder it came from ("to")
+//   pick_beta  folder picker for the beta's save folder, for when it isn't found (below)
+//
+// The beta's save folder, in this order:
+//   1. where the running game's Steam API keeps the beta's files (steam_api64.dll,
+//      ISteamUser::GetUserDataFolder: <root>\3065170\local, so <root>\3065170\remote\win64_save).
+//      That is Steam\userdata\<you>\3065170\... under Steam, and the stand-in's own folder when
+//      the beta is started without Steam. It counts only if it holds the beta's saves.
+//   2. the folder the player chose with "pick_beta" (Lua remembers it and sends it as "beta=").
+//   3. Steam\userdata\<you>\3065170\remote\win64_save from Steam's registry entries.
+//   4. when Steam's records find nothing: %APPDATA%\GSE Saves\3065170\remote\win64_save (or
+//      Goldberg SteamEmu Saves), the usual place for a beta started without Steam, if it holds
+//      the beta's saves. The folder picker also opens there when it exists.
+//   The chosen folder comes before Steam's records: those can't tell the folder the beta uses now
+//   from one it used earlier through Steam, and a player who starts the beta without Steam often
+//   still has that older folder. The game's own answer comes first, so a remembered choice can't
+//   outlive a change of setup. A folder under ...\2246340\ (the full game's) is never used.
 //
 // Lua asks by writing reframework/data/save_import/helper_request.txt (key=value lines, last
 // line "end=1"); the answer is written to helper_result.json (same folder) with the request's id.
 // On start, and on an "info" request, the plugin writes helper_info.json there (default folders,
-// whether a save was found, the names of the files in the beta's save folder).
+// whether a save was found, the beta's save folder and how it was found, the names of its files).
 //
 // Build (x64 Native Tools prompt):  build.cmd
 // Install: copy BetaSaveImportHelper.dll to <beta>\reframework\plugins\
@@ -196,6 +211,191 @@ void find_steam() {
 }
 
 // ------------------------------------------------------------------------------------------
+// the beta's save folder (order: see the top of this file)
+// ------------------------------------------------------------------------------------------
+using SteamUserFn = void* (__cdecl*)();
+using GetUserDataFolderFn = bool(__cdecl*)(void* user, char* buf, int size);
+
+// Asks the game's steam_api64.dll (only if the game loaded it) for the app's user data folder.
+// 1 = answered, 0 = no answer, -1 = the call faulted. No C++ objects in here (SEH).
+int steam_user_data_folder(char* buf, int size) {
+    HMODULE api = GetModuleHandleW(L"steam_api64.dll");
+    if (!api) return 0;
+    auto get = reinterpret_cast<GetUserDataFolderFn>(GetProcAddress(api, "SteamAPI_ISteamUser_GetUserDataFolder"));
+    if (!get) return 0;
+    static const char* const ACCESSORS[] = {
+        "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v020",
+    };
+    __try {
+        for (const char* name : ACCESSORS) {
+            auto user_fn = reinterpret_cast<SteamUserFn>(GetProcAddress(api, name));
+            if (!user_fn) continue;
+            void* user = user_fn();
+            if (!user) continue;
+            buf[0] = 0;
+            if (get(user, buf, size) && buf[0]) {
+                buf[size - 1] = 0;
+                return 1;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return 0;
+}
+
+// the beta's save folder as the game's Steam API places it ("" = no answer)
+fs::path game_beta_saves() {
+    char buf[2048] = {};
+    int r = steam_user_data_folder(buf, sizeof(buf));
+    if (r < 0) {
+        static bool told = false;
+        if (!told) logf("asking the game's Steam API for its save folder failed");
+        told = true;
+    }
+    if (r <= 0) return {};
+    std::wstring local = widen(buf);   // ...\<app>\local
+    while (!local.empty() && (local.back() == L'\\' || local.back() == L'/')) local.pop_back();
+    if (local.empty()) return {};
+    return fs::path(local).make_preferred().parent_path() / L"remote" / L"win64_save";
+}
+
+// the beta's settings file: SS<n>_data00-1.bin (the full game's is plain data00-1.bin)
+bool is_beta_settings_name(const std::wstring& name) {
+    std::wstring n = lower(name);
+    if (n.size() < 3 || n.compare(0, 2, L"ss") != 0) return false;
+    size_t i = 2;
+    while (i < n.size() && iswdigit(n[i])) ++i;
+    return i > 2 && n.compare(i, std::wstring::npos, L"_data00-1.bin") == 0;
+}
+
+bool has_beta_saves(const fs::path& dir) {
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) return false;
+    for (auto& e : fs::directory_iterator(dir, ec)) {
+        if (e.is_regular_file(ec) && is_beta_settings_name(e.path().filename().wstring())) return true;
+    }
+    return false;
+}
+
+// when the newest file in the folder was written ("" = no files)
+std::string newest_file_time(const fs::path& dir) {
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) return "";
+    fs::path best;
+    fs::file_time_type best_t{};
+    for (auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        auto t = e.last_write_time(ec);
+        if (ec) continue;
+        if (best.empty() || t > best_t) {
+            best = e.path();
+            best_t = t;
+        }
+    }
+    return best.empty() ? "" : file_time_text(best);
+}
+
+// Why `dir` must never be written as the beta's save folder ("" = it may be): it doesn't exist,
+// it is the full game's (any folder under ...\2246340\, the usual one, or `base`, the one the
+// player chose in step 1), or it is one of the mod's own folders.
+std::string beta_folder_unsafe(const fs::path& dir, const fs::path& base) {
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) return "That folder doesn't exist.";
+    std::wstring d = norm(dir);
+    auto base_default = app_saves(BASE_APP);
+    if ((d + L"\\").find(std::wstring(L"\\") + BASE_APP + L"\\") != std::wstring::npos ||
+        (!base_default.empty() && d == norm(base_default)) || (!base.empty() && d == norm(base))) {
+        return "That is the full game's save folder. Choose the beta's.";
+    }
+    auto mods = g_game_dir / L"reframework";
+    if (d == norm(mods) || is_inside(dir, mods)) return "That is one of the mod's folders. Choose the beta's save folder.";
+    return "";
+}
+
+// as above, and it must hold the beta's saves
+std::string beta_folder_problem(const fs::path& dir, const fs::path& base) {
+    std::string why = beta_folder_unsafe(dir, base);
+    if (!why.empty()) return why;
+    if (!has_beta_saves(dir)) return "No beta save here: SS4_data00-1.bin not found.";
+    return "";
+}
+
+// %APPDATA%\<root>\3065170\remote\win64_save for the usual roots of a beta started without Steam
+// (only the folders that exist)
+std::vector<fs::path> appdata_beta_folders() {
+    std::vector<fs::path> out;
+    wchar_t appdata[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return out;
+    std::error_code ec;
+    for (auto root : { L"GSE Saves", L"Goldberg SteamEmu Saves" }) {
+        auto p = fs::path(appdata) / root / BETA_APP / L"remote" / L"win64_save";
+        if (fs::is_directory(p, ec)) out.push_back(p);
+    }
+    return out;
+}
+
+struct Beta {
+    fs::path dir;                // the folder to back up ("" = not found)
+    std::string source;          // "game", "chosen", "steam", "appdata" or ""
+    fs::path game;               // where the game's Steam API keeps the beta's saves, if they are there
+    std::string chosen_problem;  // why the folder the player chose isn't used ("" = it is, or none)
+};
+
+// ask_game = false at start-up only (the game may not have set up its Steam API yet)
+Beta resolve_beta(const std::string& chosen_u8, bool ask_game = true) {
+    Beta b;
+    std::error_code ec;
+    if (ask_game) {
+        fs::path g = game_beta_saves();
+        if (!g.empty() && beta_folder_problem(g, {}).empty()) {
+            b.game = g;
+            b.dir = g;
+            b.source = "game";
+        }
+    }
+    if (!chosen_u8.empty()) {
+        fs::path chosen = fs::path(widen(chosen_u8)).make_preferred();
+        std::string why = beta_folder_problem(chosen, {});
+        if (!why.empty()) {
+            b.chosen_problem = why;
+        } else if (b.dir.empty()) {
+            b.dir = chosen;
+            b.source = "chosen";
+        } else if (norm(chosen) != norm(b.dir)) {
+            b.chosen_problem = "The game keeps its saves in another folder.";
+        }
+    }
+    if (b.dir.empty()) {
+        auto s = app_saves(BETA_APP);
+        if (!s.empty() && fs::is_directory(s, ec) && beta_folder_unsafe(s, {}).empty()) {
+            b.dir = s;
+            b.source = "steam";
+        }
+    }
+    if (b.dir.empty()) {
+        for (auto& p : appdata_beta_folders()) {
+            if (beta_folder_problem(p, {}).empty()) {
+                b.dir = p;
+                b.source = "appdata";
+                break;
+            }
+        }
+    }
+    return b;
+}
+
+// a picked folder one or two levels above win64_save is taken as the win64_save inside it
+fs::path settle_beta_folder(const fs::path& picked) {
+    if (has_beta_saves(picked)) return picked;
+    for (auto sub : { fs::path(L"win64_save"), fs::path(L"remote") / L"win64_save" }) {
+        if (has_beta_saves(picked / sub)) return picked / sub;
+    }
+    return picked;
+}
+
+// ------------------------------------------------------------------------------------------
 // the bridge files
 // ------------------------------------------------------------------------------------------
 void write_json(const fs::path& name, const std::string& json) {
@@ -258,17 +458,24 @@ std::string file_names(const fs::path& dir) {
     return j + "]";
 }
 
-void write_info() {
-    auto base = app_saves(BASE_APP), beta = app_saves(BETA_APP);
+// chosen = the beta save folder the player chose (from Lua's "beta=")
+void write_info(const std::string& chosen = "", bool ask_game = true) {
+    auto base = app_saves(BASE_APP);
+    Beta b = resolve_beta(chosen, ask_game);
     Files f = describe(base);
     std::error_code ec;
-    std::string j = "{\"version\":2"
+    std::string j = "{\"version\":3"
         ",\"steam\":" + jstr(u8(g_steam_dir)) +
         ",\"base_default\":" + jstr(u8(base)) +
         ",\"base_default_ok\":" + jbool(!base.empty() && f.settings && f.hunters) +
-        ",\"beta_saves\":" + jstr(u8(beta)) +
-        ",\"beta_saves_ok\":" + jbool(!beta.empty() && fs::is_directory(beta, ec)) +
-        ",\"beta_files\":" + file_names(beta) +
+        ",\"beta_saves\":" + jstr(u8(b.dir)) +
+        ",\"beta_saves_ok\":" + jbool(!b.dir.empty() && fs::is_directory(b.dir, ec)) +
+        ",\"beta_source\":" + jstr(b.source) +
+        ",\"beta_game\":" + jstr(u8(b.game)) +
+        ",\"beta_chosen\":" + jstr(chosen) +
+        ",\"beta_chosen_problem\":" + jstr(b.chosen_problem) +
+        ",\"beta_modified\":" + jstr(newest_file_time(b.dir)) +
+        ",\"beta_files\":" + file_names(b.dir) +
         ",\"backup_root\":" + jstr(u8(g_backup_root)) + "}";
     write_json(L"helper_info.json", j);
 }
@@ -362,7 +569,8 @@ public:
 };
 
 // 1 = picked, 0 = cancelled, -1 = the dialog could not be shown
-int pick_folder(fs::path start, fs::path& out) {
+int pick_folder(fs::path start, fs::path& out,
+                const wchar_t* title = L"Select your Monster Hunter Wilds save folder (win64_save)") {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     bool uninit = SUCCEEDED(hr);
     int result = -1;
@@ -371,7 +579,7 @@ int pick_folder(fs::path start, fs::path& out) {
         DWORD opts = 0;
         dlg->GetOptions(&opts);
         dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
-        dlg->SetTitle(L"Select your Monster Hunter Wilds save folder (win64_save)");
+        dlg->SetTitle(title);
         dlg->SetOkButtonLabel(L"Use this folder");
         std::error_code ec;
         while (!start.empty() && !fs::is_directory(start, ec)) {
@@ -413,12 +621,12 @@ int pick_folder(fs::path start, fs::path& out) {
 // ------------------------------------------------------------------------------------------
 // operations
 // ------------------------------------------------------------------------------------------
-std::string op_check(const std::string& id, const std::string& op, const fs::path& dir) {
+std::string op_check(const std::string& id, const std::string& op, const fs::path& dir, const std::string& chosen) {
     std::error_code ec;
     if (dir.empty() || !fs::is_directory(dir, ec)) {
         return head(id, op, "error", "That folder doesn't exist.") + ",\"folder\":" + jstr(u8(dir)) + "}";
     }
-    auto beta = app_saves(BETA_APP);
+    auto beta = resolve_beta(chosen).dir;
     if (!beta.empty() && norm(dir) == norm(beta)) {
         return head(id, op, "error",
                     "That is the beta's own save folder. Choose the base game's folder "
@@ -448,14 +656,40 @@ std::string op_check(const std::string& id, const std::string& op, const fs::pat
     return head(id, op, "ok", "Save found.") + tail + ",\"copied\":true}";
 }
 
-std::string op_pick(const std::string& id, const std::string& op, const std::string& start_u8) {
+std::string op_pick(const std::string& id, const std::string& op, const std::string& start_u8, const std::string& chosen) {
     fs::path start = start_u8.empty() ? app_saves(BASE_APP) : fs::path(widen(start_u8));
     if (start.empty()) start = g_steam_dir;
     fs::path picked;
     int r = pick_folder(start, picked);
     if (r == 0) return head(id, op, "cancel", "No folder chosen.") + "}";
     if (r < 0) return head(id, op, "error", "The folder picker could not be opened.") + "}";
-    return op_check(id, op, picked);
+    return op_check(id, op, picked, chosen);
+}
+
+// the beta's save folder, chosen by the player when it isn't found. base = the full game's folder
+// from step 1 (refused here). On success helper_info.json is rewritten with the new folder.
+std::string op_pick_beta(const std::string& id, const std::string& op, const std::string& chosen, const std::string& base_u8) {
+    Beta now = resolve_beta(chosen);
+    fs::path start = now.dir;
+    if (start.empty()) {
+        // the usual folder of a beta started without Steam, even without saves in it yet
+        auto ad = appdata_beta_folders();
+        if (!ad.empty()) start = ad.front();
+    }
+    if (start.empty()) start = app_saves(BETA_APP);
+    if (start.empty()) start = g_game_dir;
+    fs::path picked;
+    int r = pick_folder(start, picked, L"Select the beta's save folder (win64_save)");
+    if (r == 0) return head(id, op, "cancel", "No folder chosen.") + "}";
+    if (r < 0) return head(id, op, "error", "The folder picker could not be opened.") + "}";
+    picked = settle_beta_folder(picked);
+    fs::path base = base_u8.empty() ? fs::path() : fs::path(widen(base_u8));
+    std::string why = beta_folder_problem(picked, base);
+    if (!why.empty()) return head(id, op, "error", why) + ",\"folder\":" + jstr(u8(picked)) + "}";
+    logf("beta save folder chosen: %s", u8(picked).c_str());
+    write_info(u8(picked));
+    return head(id, op, "ok", "Beta save folder found.") + ",\"folder\":" + jstr(u8(picked)) +
+           ",\"modified\":" + jstr(newest_file_time(picked)) + "}";
 }
 
 std::string stamp() {
@@ -467,11 +701,15 @@ std::string stamp() {
     return b;
 }
 
-std::string op_backup(const std::string& id, const std::string& op) {
-    auto src = app_saves(BETA_APP);
+// the note left in each backup: where its files came from (restore skips it)
+const wchar_t* BACKUP_NOTE = L"beta_save_folder.txt";
+
+std::string op_backup(const std::string& id, const std::string& op, const std::string& chosen) {
+    Beta b = resolve_beta(chosen);
+    auto src = b.dir;
     std::error_code ec;
     if (src.empty() || !fs::is_directory(src, ec)) {
-        return head(id, op, "error", "The beta's save folder wasn't found.") + "}";
+        return head(id, op, "error", "The beta's save folder wasn't found.") + ",\"reason\":\"no_folder\"}";
     }
     auto dst = g_backup_root / widen("auto_" + stamp());
     fs::create_directories(dst, ec);
@@ -491,14 +729,21 @@ std::string op_backup(const std::string& id, const std::string& op) {
     // Steam's sync record, for reference only (restore never writes it back)
     auto vdf = src.parent_path().parent_path() / L"remotecache.vdf";
     if (fs::is_regular_file(vdf, ec)) CopyFileW(vdf.c_str(), (dst / L"remotecache.vdf").c_str(), FALSE);
-    logf("backed up %d beta save files to %s", n, u8(dst).c_str());
+    {
+        std::ofstream note(dst / BACKUP_NOTE, std::ios::binary | std::ios::trunc);
+        note << "These files were backed up from:\r\n" << u8(src) << "\r\n";
+    }
+    logf("backed up %d beta save files from %s (%s) to %s", n, u8(src).c_str(), b.source.c_str(), u8(dst).c_str());
     return head(id, op, "ok", "Beta saves backed up.") + ",\"backup\":" + jstr(u8(dst)) +
+           ",\"from\":" + jstr(u8(src)) + ",\"source\":" + jstr(b.source) +
            ",\"files\":" + std::to_string(n) + ",\"bytes\":" + std::to_string(bytes) + "}";
 }
 
-std::string op_restore(const std::string& id, const std::string& op, const std::string& from_u8) {
+// to = the folder the backup came from (its "from"); without it, the beta's save folder as found now
+std::string op_restore(const std::string& id, const std::string& op, const std::string& from_u8,
+                       const std::string& to_u8, const std::string& chosen) {
     fs::path from = widen(from_u8);
-    auto dst = app_saves(BETA_APP);
+    fs::path dst = to_u8.empty() ? resolve_beta(chosen).dir : fs::path(widen(to_u8)).make_preferred();
     std::error_code ec;
     if (from.empty() || !is_inside(from, g_backup_root) || !fs::is_directory(from, ec)) {
         return head(id, op, "error", "Only a backup in reframework/data/beta_save_backup can be restored.") + "}";
@@ -506,10 +751,13 @@ std::string op_restore(const std::string& id, const std::string& op, const std::
     if (dst.empty() || !fs::is_directory(dst, ec)) {
         return head(id, op, "error", "The beta's save folder wasn't found.") + "}";
     }
+    std::string why = beta_folder_unsafe(dst, {});
+    if (!why.empty()) return head(id, op, "error", "Won't restore into " + u8(dst) + ": " + why) + "}";
     int n = 0;
     for (auto& e : fs::directory_iterator(from, ec)) {
         if (!e.is_regular_file(ec)) continue;
-        if (lower(e.path().filename().wstring()) == L"remotecache.vdf") continue;
+        auto lname = lower(e.path().filename().wstring());
+        if (lname == L"remotecache.vdf" || lname == lower(BACKUP_NOTE)) continue;
         auto to = dst / e.path().filename();
         if (!CopyFileW(e.path().c_str(), to.c_str(), FALSE)) {
             return head(id, op, "error", "Couldn't restore " + u8(e.path().filename()) + ": " + last_error_text()) +
@@ -517,7 +765,7 @@ std::string op_restore(const std::string& id, const std::string& op, const std::
         }
         ++n;
     }
-    logf("restored %d beta save files from %s", n, u8(from).c_str());
+    logf("restored %d beta save files from %s to %s", n, u8(from).c_str(), u8(dst).c_str());
     return head(id, op, "ok", "Beta saves restored.") + ",\"restored\":" + std::to_string(n) + "}";
 }
 
@@ -538,13 +786,15 @@ std::map<std::string, std::string> read_request(const fs::path& p) {
 
 void handle(std::map<std::string, std::string>& m) {
     const std::string id = m["id"], op = m["op"];
+    const std::string chosen = m["beta"];   // the beta save folder the player chose ("" = none)
     std::string out;
     try {
-        if (op == "pick") out = op_pick(id, op, m["path"]);
-        else if (op == "check") out = op_check(id, op, fs::path(widen(m["path"])));
-        else if (op == "backup") out = op_backup(id, op);
-        else if (op == "restore") out = op_restore(id, op, m["path"]);
-        else if (op == "info") { write_info(); out = head(id, op, "ok", "") + "}"; }
+        if (op == "pick") out = op_pick(id, op, m["path"], chosen);
+        else if (op == "check") out = op_check(id, op, fs::path(widen(m["path"])), chosen);
+        else if (op == "pick_beta") out = op_pick_beta(id, op, chosen, m["base"]);
+        else if (op == "backup") out = op_backup(id, op, chosen);
+        else if (op == "restore") out = op_restore(id, op, m["path"], m["to"], chosen);
+        else if (op == "info") { write_info(chosen); out = head(id, op, "ok", "") + "}"; }
         else out = head(id, op, "error", "unknown request") + "}";
     } catch (const std::exception& e) {
         out = head(id, op, "error", std::string("helper error: ") + e.what()) + "}";
@@ -556,8 +806,8 @@ void handle(std::map<std::string, std::string>& m) {
 void worker() {
     try {
         find_steam();
-        write_info();
-        logf("ready; steam=%s, beta saves=%s", u8(g_steam_dir).c_str(), u8(app_saves(BETA_APP)).c_str());
+        write_info("", false);   // Lua's first "info" request asks the game too
+        logf("ready; steam=%s, beta saves in Steam's folder=%s", u8(g_steam_dir).c_str(), u8(app_saves(BETA_APP)).c_str());
     } catch (const std::exception& e) {
         logf("start-up error: %s", e.what());
     }

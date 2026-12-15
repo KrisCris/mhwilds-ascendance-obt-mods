@@ -16,6 +16,7 @@ local C = {
     text = 0xFFF2EEEC, muted = 0xFFB4AAA4,
     accent = 0xFFC2782E, accent_hi = 0xFFD98E40, accent_lo = 0xFFA86424,
     go = 0xFF3C8A3A, go_hi = 0xFF4AA348, go_lo = 0xFF2F702E,
+    danger = 0xFF3434A8, danger_hi = 0xFF4444C4, danger_lo = 0xFF2A2A8A,
     ok = 0xFF7ED67A, warn = 0xFF4FC4F2, err = 0xFF6E6EF2,
     card = 0xFF2E2925, card_border = 0xFF4A423C,
     step_now = 0xFFC2782E, step_done = 0xFF3F6B37, step_next = 0xFF3A3632,
@@ -95,15 +96,21 @@ function U.right_tag(text, color)
     imgui.text_colored(text, color)
 end
 
--- a button; primary ones are filled with the accent colour, and primary = "go" fills it green
--- (the choice the mod recommends). Returns true when pressed and enabled.
+-- a button; primary ones are filled with the accent colour, primary = "go" fills it green
+-- (the choice the mod recommends) and primary = "danger" red (a choice that can lose data).
+-- Returns true when pressed and enabled.
+local FILLS = {
+    accent = { C.accent, C.accent_hi, C.accent_lo },
+    go = { C.go, C.go_hi, C.go_lo },
+    danger = { C.danger, C.danger_hi, C.danger_lo },
+}
 function U.button(label, enabled, primary)
     if not enabled then imgui.begin_disabled(true) end
     if primary then
-        local go = primary == "go"
-        imgui.push_style_color(21, go and C.go or C.accent)
-        imgui.push_style_color(22, go and C.go_hi or C.accent_hi)
-        imgui.push_style_color(23, go and C.go_lo or C.accent_lo)
+        local fill = FILLS[primary] or FILLS.accent
+        imgui.push_style_color(21, fill[1])
+        imgui.push_style_color(22, fill[2])
+        imgui.push_style_color(23, fill[3])
     end
     imgui.push_style_var(11, Vector2f.new(em() * 0.9, em() * 0.4)) -- FramePadding
     local pressed = imgui.button(label)

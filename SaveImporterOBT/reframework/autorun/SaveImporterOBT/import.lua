@@ -22,7 +22,9 @@
 --      reframework/data/save_import/. The base game's folder is only read.
 --   2. Back up and load: backs up the beta's saves to
 --      reframework/data/beta_save_backup/auto_<date>_<time>/, imports the base game's settings,
---      and reads its hunters. The import then waits for you.
+--      and reads its hunters. The import then waits for you. If the beta's save folder isn't
+--      found where Steam keeps it, this step asks for it with a folder picker
+--      and remembers it, or, after a second click, goes on without a backup.
 --   3. Choose a hunter: tick the base game hunter to import. It goes into beta slot 1, which must
 --      already hold a beta hunter (its online IDs are kept). Optionally give it new names, then
 --      press Import. Cancel restores the backup.
@@ -80,6 +82,9 @@ local state = {
     -- idle / backup / loading / choose / writing / cancelling / restoring
     stage = "idle",
     backup = nil,             -- folder of this import's automatic backup
+    backup_from = nil,        -- the beta save folder it was made from (restore puts it back there)
+    backup_failed = nil,      -- why the last backup failed
+    no_backup = false,        -- this import runs without a backup (the player confirmed it twice)
     base = {},                -- [slot] = summary of the base game's hunter (read once loaded)
     chosen = {},              -- [slot] = true: write this beta slot (only TARGET)
     source = nil,             -- the base slot whose hunter goes into TARGET
@@ -147,14 +152,22 @@ end
 -- also lists the files in the beta's save folder (for the content guard's photo check).
 -- One request at a time: save_import/helper_request.txt (key=value lines, "end=1" last) ->
 -- save_import/helper_result.json.
+--
+-- The beta's save folder: the plugin takes the folder the game's own Steam API points at, then
+-- the folder the player chose (import_config.json "beta_folder", sent with every request as
+-- "beta="), then Steam's records, then the usual folder under %APPDATA% for a beta started
+-- without Steam. When none of these has its saves, step 2 offers the folder picker, or an import
+-- without a backup.
 ---------------------------------------------------------------------------------------------
 local HELPER_REQ = IMPORT_DIR_REL .. "helper_request.txt"
 local HELPER_RES = IMPORT_DIR_REL .. "helper_result.json"
 local HELPER_INFO = IMPORT_DIR_REL .. "helper_info.json"
 local CONFIG = IMPORT_DIR_REL .. "import_config.json"
 
-local helper = { alive = nil, info = nil, pending = nil, seq = 0 }
+local helper = { alive = nil, info = nil, pending = nil, seq = 0, info_at = 0 }
 local source = { folder = nil, ok = false, files = nil, message = nil, checked = false }
+-- step 2: the beta save folder picker's last complaint, and the "import without a backup" question
+local beta_ui = { message = nil, asking = false }
 
 local function load_json(rel)
     if not file_exists(rel) then return nil end
@@ -162,7 +175,16 @@ local function load_json(rel)
     return ok and type(t) == "table" and t or nil
 end
 
-local function helper_send(op, path, on_done, timeout)
+-- import_config.json: folder = the full game's save folder (step 1), beta_folder = the beta's
+-- save folder the player chose (step 2)
+local config = load_json(CONFIG) or {}
+local function save_config() pcall(json.dump_file, CONFIG, config) end
+
+-- a request value is one line
+local function req_value(v) return (tostring(v):gsub("[\r\n]", " ")) end
+
+-- extra: more key = value lines for the request
+local function helper_send(op, path, on_done, timeout, extra)
     if helper.pending then return false end
     helper.seq = helper.seq + 1
     local id = string.format("%d-%d", os.time(), helper.seq)
@@ -172,7 +194,11 @@ local function helper_send(op, path, on_done, timeout)
         return false
     end
     f:write("id=", id, "\nop=", op, "\n")
-    if path then f:write("path=", path, "\n") end
+    if path then f:write("path=", req_value(path), "\n") end
+    if type(config.beta_folder) == "string" and config.beta_folder ~= "" then
+        f:write("beta=", req_value(config.beta_folder), "\n")
+    end
+    for k, v in pairs(extra or {}) do f:write(k, "=", req_value(v), "\n") end
     f:write("end=1\n")
     f:close()
     helper.pending = { id = id, op = op, on_done = on_done, since = os.time(), timeout = timeout, frames = 0 }
@@ -196,7 +222,8 @@ local function helper_poll()
 end
 
 local function remember_folder(folder)
-    pcall(json.dump_file, CONFIG, { folder = folder })
+    config.folder = folder
+    save_config()
 end
 
 -- the source folder result from "pick" or "check"
@@ -215,16 +242,66 @@ local function take_source(r)
     end
 end
 
+-- the beta's save folder as the plugin found it, and how ("game", "chosen" or "steam"); nil = not found
+local function beta_folder()
+    local i = helper.info
+    if i and i.beta_saves_ok and type(i.beta_saves) == "string" and i.beta_saves ~= "" then
+        return i.beta_saves, i.beta_source
+    end
+    return nil
+end
+
+local function log_beta_folder()
+    local dir, how = beta_folder()
+    if dir then
+        L("beta save folder: %s (%s)", shown_path(dir), tostring(how or "found"))
+    else
+        L("beta save folder not found")
+    end
+    local why = helper.info and helper.info.beta_chosen_problem
+    if type(why) == "string" and why ~= "" then L("the beta save folder chosen earlier isn't used: %s", why) end
+end
+
+-- ask the plugin again where things are (helper_info.json); then_do(r) afterwards
+local function refresh_info(then_do)
+    return helper_send("info", nil, function(r)
+        helper.info_at = os.time()
+        if r.status == "ok" then helper.info = load_json(HELPER_INFO) or helper.info end
+        if then_do then then_do(r) end
+    end, 20)
+end
+
+-- the answer to "pick_beta" (the beta save folder picker)
+local function take_beta_folder(r)
+    if r.status == "cancel" then return end
+    if r.status == "ok" and type(r.folder) == "string" then
+        config.beta_folder = r.folder
+        save_config()
+        beta_ui.message = nil
+        helper.info = load_json(HELPER_INFO) or helper.info -- the plugin rewrote it with this folder
+        helper.info_at = os.time()
+        L("beta save folder chosen: %s", shown_path(r.folder))
+        log_beta_folder()
+    elseif r.message == "unknown request" then
+        beta_ui.message = "The helper plugin is an older version. Install the BetaSaveImportHelper.dll that came with this version of the mod."
+    else
+        beta_ui.message = tostring(r.message)
+        L("beta save folder not usable: %s", tostring(r.message))
+    end
+end
+
 -- is the plugin there? (it answers "info" within a few seconds of the game starting)
+if type(config.folder) == "string" then source.folder = config.folder end
 helper_send("info", nil, function(r)
     helper.alive = r.status == "ok"
     helper.info = load_json(HELPER_INFO)
-    if not helper.alive then L("helper plugin not available (%s); manual mode", tostring(r.message)) end
+    helper.info_at = os.time()
+    if not helper.alive then
+        L("helper plugin not available (%s); manual mode", tostring(r.message))
+    else
+        log_beta_folder()
+    end
 end, 20)
-do
-    local cfg = load_json(CONFIG)
-    if cfg and type(cfg.folder) == "string" then source.folder = cfg.folder end
-end
 re.on_frame(function()
     frames = frames + 1
     helper_poll()
@@ -1084,6 +1161,13 @@ end
 -- Put the beta's saves back from this import's automatic backup (after a cancel or a failure).
 -- tone: how the finished restore is shown ("warn" after a cancel, "error" after a failure)
 local function restore_backup(why, tone, title)
+    if state.no_backup then
+        state.stage = "idle"
+        set_status(why .. " There was no backup to put back (you imported without one), so the beta's settings (options, controls) may already be the full game's" ..
+            (tone == "warn" and "" or ", and the beta's saves may be damaged") ..
+            ". Quit the beta now (without playing). If you copied the beta's save files yourself, put them back before you start it again.", tone or "error", title)
+        return
+    end
     if not (helper.alive and state.backup) then
         state.stage = "idle"
         set_status(why .. " Your beta settings may already be replaced: put your own backup of the beta's saves back, then restart the beta.", "error", title)
@@ -1091,6 +1175,8 @@ local function restore_backup(why, tone, title)
     end
     state.stage = "restoring"
     set_status(why .. " Putting your beta saves back from the backup...")
+    -- back into the folder the backup came from (an older plugin answers without "from")
+    local into = state.backup_from or "the beta's save folder"
     local sent = helper_send("restore", state.backup, function(r)
         state.stage = "idle"
         if r.status == "ok" then
@@ -1099,13 +1185,13 @@ local function restore_backup(why, tone, title)
         else
             L("restore failed: %s", tostring(r.message))
             set_status(why .. " Putting the backup back FAILED (" .. tostring(r.message) .. "). Quit the beta and copy the files from " ..
-                state.backup .. " back into the beta's save folder.", "error", title)
+                state.backup .. " back into " .. into .. ".", "error", title)
         end
-    end, 60)
+    end, 60, { to = state.backup_from })
     if not sent then
         state.stage = "idle"
         set_status(why .. " Couldn't ask the helper plugin to put the backup back. Quit the beta and copy the files from " ..
-            state.backup .. " back into the beta's save folder.", "error", title)
+            state.backup .. " back into " .. into .. ".", "error", title)
     end
 end
 
@@ -1143,7 +1229,8 @@ local function on_save_flow_end(r)
     for _ in pairs(rename.done) do renamed = renamed + 1 end
     if #missing > 0 then
         set_status("The hunter was imported, but the beta's online IDs were not kept for " .. table.concat(missing, ", ") ..
-            ". Stay offline, and put back the backup in " .. tostring(state.backup) .. ".", "error", "Imported with a problem")
+            ". Stay offline, and put back " .. (state.backup and ("the backup in " .. state.backup) or "your own copy of the beta's save files") ..
+            ".", "error", "Imported with a problem")
     elseif rename.on and renamed == 0 then
         set_status("The hunter was imported, but the new names were not applied (see Details and log). Rename in the game, or import again.",
             "warn", "Imported without the new names")
@@ -1433,10 +1520,13 @@ local function start_import()
     L("flow started")
 end
 
--- step 2: back up the beta's saves, then start the converter
-local function begin_import()
+-- step 2: back up the beta's saves, then start the converter. no_backup: the player confirmed
+-- twice that the import goes ahead without a backup (Cancel and a failure then can't undo it)
+local function begin_import(no_backup)
     if state.importing or state.stage ~= "idle" then return end
     state.finished = false
+    state.backup, state.backup_from, state.backup_failed, state.no_backup = nil, nil, nil, false
+    beta_ui.asking = false
     local function go()
         local ok, e = pcall(start_import)
         if not ok then
@@ -1445,7 +1535,12 @@ local function begin_import()
         end
     end
     if not helper.alive then
-        state.backup = nil
+        go()
+        return
+    end
+    if no_backup then
+        state.no_backup = true
+        L("importing WITHOUT a backup of the beta's saves (confirmed by the player)")
         go()
         return
     end
@@ -1454,11 +1549,21 @@ local function begin_import()
     local sent = helper_send("backup", nil, function(r)
         if r.status ~= "ok" then
             state.stage = "idle"
-            set_status("The backup failed (" .. tostring(r.message) .. "). Nothing was changed.", "error", "Backup failed")
+            state.backup_failed = tostring(r.message)
+            L("backup failed: %s", tostring(r.message))
+            if r.reason == "no_folder" then
+                set_status("The beta's save folder wasn't found where Steam keeps it, so nothing was backed up or changed. Choose the beta's save folder in step 2, or import without a backup.",
+                    "error", "Backup failed")
+                refresh_info(log_beta_folder)
+            else
+                set_status("The backup failed (" .. tostring(r.message) .. "). Nothing was changed.", "error", "Backup failed")
+            end
             return
         end
         state.backup = r.backup
-        L("beta saves backed up: %s files in %s", tostring(r.files), tostring(r.backup))
+        state.backup_from = type(r.from) == "string" and r.from or nil
+        L("beta saves backed up: %s files from %s (%s) to %s", tostring(r.files), shown_path(r.from or "the beta's save folder"),
+            tostring(r.source or "?"), tostring(r.backup))
         go()
     end, 60)
     if not sent then
@@ -1738,12 +1843,52 @@ local function draw_source_card(now)
     card_end("source")
 end
 
+-- how the plugin found the beta's save folder
+local BETA_HOW = {
+    game = "Where the game saves",
+    chosen = "The folder you chose",
+    steam = "Found in Steam's user folder",
+    appdata = "Found in your AppData folder",
+}
+
+local function pick_beta_folder()
+    beta_ui.message = nil
+    helper_send("pick_beta", nil, take_beta_folder, nil, { base = source.folder })
+end
+
+-- step 2: where the beta's saves are (helper plugin only)
+local function draw_beta_folder(idle)
+    if helper.pending and helper.pending.op == "pick_beta" then
+        para("A folder picker is open. Choose the beta's save folder there, then press \"Use this folder\".", C.warn)
+        return
+    end
+    local i = helper.info or {}
+    local dir, how = beta_folder()
+    if dir then
+        imgui.text_colored("Beta saves:", C.muted)
+        imgui.same_line()
+        para(dir)
+        local line = BETA_HOW[how or ""] or "Found"
+        if type(i.beta_modified) == "string" and i.beta_modified ~= "" then line = line .. ", last saved " .. i.beta_modified end
+        para(line .. ".", C.muted)
+    elseif helper.info then
+        para("The beta's save folder wasn't found where Steam keeps it, so the mod can't back it up yet. Choose the folder that holds the beta's saves: a win64_save folder with SS4_data00-1.bin in it.", C.warn)
+        -- the game may set up Steam after the plugin's first look: look again now and then
+        if idle and not helper.pending and os.time() - (helper.info_at or 0) >= 15 then refresh_info() end
+    end
+    local why = i.beta_chosen_problem
+    if type(why) == "string" and why ~= "" then para("The folder you chose earlier isn't used. " .. why, C.warn) end
+    if beta_ui.message then para(beta_ui.message, C.err) end
+end
+
 local function draw_load_card(now)
     card_begin("load")
     card_title(2, "Back up and load your hunters", now)
     if now <= 2 then
+        local idle = state.stage == "idle" and not state.importing
         if helper.alive ~= false then
             para("Backs up the beta's saves, brings over your game settings (options, controls) and reads the hunters in your save. No beta hunter changes until you choose in step 3.", C.muted)
+            if helper.alive then draw_beta_folder(idle) end
         else
             para("Brings over your game settings (options, controls) and reads the hunters in your save. Without the helper plugin there's no automatic backup: copy the beta's save files somewhere safe first.", C.muted)
             local changed, v = imgui.checkbox("I backed up my beta saves myself", state.confirm)
@@ -1751,15 +1896,40 @@ local function draw_load_card(now)
         end
         para("Use this at the title screen. It can take up to two minutes, and the game may stop responding for part of it.", C.muted)
         imgui.spacing()
-        local idle = state.stage == "idle" and not state.importing
-        local can = idle and source_ready() and (helper.alive or state.confirm) and not helper.pending
-        if button("Back up and load hunters", can, true) then begin_import() end
+        local ready = idle and source_ready() and not helper.pending
+        -- without the plugin (or before it answers) the usual button shows
+        local found = beta_folder() ~= nil or not (helper.alive and helper.info)
+        if helper.alive and beta_ui.asking then
+            -- the second click of "import without a backup"
+            heading("Import without a backup?", C.err, 1.05)
+            para("Then Cancel and a failed import can't put your old beta saves back. Loading replaces the beta's settings (options, controls) with the full game's straight away, and a failed import can damage the beta's saves. Go on only if you copied the beta's save files somewhere yourself, or don't mind losing them.", C.warn)
+            if button("Yes, import without a backup", ready, "danger") then begin_import(true) end
+            imgui.same_line()
+            if button("Back##nobackup", true, false) then beta_ui.asking = false end
+        elseif not found then
+            if button("Choose the beta's save folder...", idle and not helper.pending, true) then pick_beta_folder() end
+            imgui.same_line()
+            if button("Import without a backup...", ready, false) then beta_ui.asking = true end
+        else
+            if button("Back up and load hunters", ready and (helper.alive or state.confirm), true) then begin_import() end
+            local _, how = beta_folder()
+            if helper.alive and how ~= "game" and idle then
+                imgui.same_line()
+                if button("Choose another beta save folder...", not helper.pending, false) then pick_beta_folder() end
+            end
+            if helper.alive and state.backup_failed and idle then
+                imgui.same_line()
+                if button("Import without a backup...", ready, false) then beta_ui.asking = true end
+            end
+        end
         if idle and not source_ready() then
             imgui.same_line()
             imgui.text_colored("Finish step 1 first.", C.muted)
         end
     elseif state.backup then
         para("Beta saves backed up to " .. state.backup, C.muted)
+    elseif state.no_backup then
+        para("No backup was made: you chose to import without one.", C.warn)
     end
     card_end("load")
 end
@@ -1851,6 +2021,7 @@ local function draw_details()
     imgui.spacing()
     if not imgui.tree_node("Details and log") then return end
     if state.backup then para("Backup of the beta saves: " .. state.backup, C.muted) end
+    if state.backup_from then para("Backed up from: " .. state.backup_from, C.muted) end
     para(string.format("Content guard (repairs references the beta can't build, after every save load): %d save fixes, %d blocked builds since the game started.",
         #guard.fixes, guard.skipped), C.muted)
     if ui.err then para("Window error: " .. ui.err, C.err) end

@@ -113,11 +113,12 @@ clean-up). The beta writes the result through its normal save path.
 
 ## Changes
 
-- **1.0.3:** saves from another Steam account can be imported: the mod converts its copy of the save
-  for the Steam account that plays the beta, and the full game's save isn't changed. When the beta's
-  saves aren't where Steam keeps them, the mod uses the folder the game saves to, or asks you for
-  it; if no backup can be made, you can import without one after a second confirmation. The window
-  no longer shows Steam account numbers.
+- **1.0.3:**
+  - Import saves made under another Steam ID. The mod converts its copy of the save for the Steam ID
+    that plays the beta, so it loads.
+  - Works when the beta's saves are stored outside Steam, for example if you still play the beta
+    after Capcom shut the OBT down. The mod uses the folder the game saves to, or lets you choose it.
+    If no backup can be made, you can import without one after a second confirmation.
 - **1.0.2:** removes the photo panels and photo background from the imported hunter's name card. The
   photos aren't copied, so the beta showed "couldn't read the photo set in the hunter profile",
   and players reported a black screen at start or a crash entering a lobby. The mod

@@ -7,7 +7,7 @@
 | 模组 | 功能 | 状态 |
 | --- | --- | --- |
 | [<img src="SmithyUnlockedOBT/images/cover.jpg" width="240" alt="加工屋解锁"><br>**加工屋解锁 Smithy Unlocked**](SmithyUnlockedOBT/README.zh-CN.md) | 开放测试版关闭的加工屋，并修好那里的生产。测试版没有任务可以收集素材，所以生产默认免费。还会解锁所有外观装备。 | [v1.1.0](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SmithyUnlockedOBT-v1.1.0) |
-| [<img src="MapTravelOBT/images/cover.jpg" width="240" alt="地图快速移动"><br>**地图快速移动 Map Travel**](MapTravelOBT/README.zh-CN.md) | 在任务外从世界地图快速移动，随处可用，包括大集会所。只显示测试版里能用的地区。 | [v1.0.0](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/MapTravelOBT-v1.0.0) |
+| [<img src="MapTravelOBT/images/cover.jpg" width="240" alt="地图快速移动"><br>**地图快速移动 Map Travel**](MapTravelOBT/README.zh-CN.md) | 在任务外从世界地图快速移动，随处可用，包括大集会所。只显示测试版里能用的地区，并为它们加入大型怪物，可以在原野直接开始测试版的任务。 | [v1.1.0](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/MapTravelOBT-v1.1.0) |
 | [<img src="SaveImporterOBT/images/cover.jpg" width="240" alt="存档导入"><br>**存档导入 Save Importer**](SaveImporterOBT/README.zh-CN.md) | 把正式版存档里的一名猎人复制到测试版，保留测试版的在线 ID。 | [v1.0.2](https://github.com/KrisCris/mhwilds-ascendance-obt-mods/releases/tag/SaveImporterOBT-v1.0.2) |
 
 ## 需要

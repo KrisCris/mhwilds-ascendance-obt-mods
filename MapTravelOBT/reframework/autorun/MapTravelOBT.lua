@@ -2,9 +2,11 @@
 --
 -- Lets the world map open outside a quest, the Grand Hub included, and travel from it, as in the
 -- full game. The map offers only the regions that work in the beta: Oilwell Basin, the beta's new
--- region, the Grand Hub and the Training Area. See MapTravelOBT/travel.lua.
+-- region, the Grand Hub and the Training Area. See MapTravelOBT/travel.lua. The regions themselves are
+-- empty outside a quest; MapTravelOBT/field.lua gives them the monsters of the beta's quests, and
+-- MapTravelOBT/quests.lua lets those quests be started from the map.
 --
--- Setting: REFramework menu -> "Map Travel (Ascendance OBT)". It is kept in
+-- Settings: REFramework menu -> "Map Travel (Ascendance OBT)". They are kept in
 -- reframework/data/MapTravelOBT/settings.json. Everything is in memory only: turning travel off,
 -- or resetting scripts, puts the beta's own values back.
 
@@ -13,7 +15,7 @@ local travel = require("MapTravelOBT.travel")
 local C, para, em = U.C, U.para, U.em
 
 local NAME = "Map Travel (Ascendance OBT)"
-local M = { on = true, log = {}, err = nil }
+local M = { on = true, monsters = true, log = {}, err = nil }
 
 local function L(fmt, ...)
     local ok, s = pcall(string.format, fmt, ...)
@@ -30,6 +32,15 @@ local function set_err(what, err)
     end
 end
 
+-- the map still works if this part doesn't load
+local field = { on = false }
+do
+    local ok, r = pcall(require, "MapTravelOBT.field")
+    if ok then field = r else set_err("monsters", r) end
+    field.log = L
+    if field.err then L("%s", field.err) end
+end
+
 ---------------------------------------------------------------------------------------------
 -- Settings (reframework/data/MapTravelOBT/settings.json)
 
@@ -40,14 +51,17 @@ local function load_config()
     if not f then return end
     f:close()
     local ok, cfg = pcall(json.load_file, CONFIG)
-    if ok and type(cfg) == "table" and type(cfg.enabled) == "boolean" then M.on = cfg.enabled end
+    if not ok or type(cfg) ~= "table" then return end
+    if type(cfg.enabled) == "boolean" then M.on = cfg.enabled end
+    if type(cfg.monsters) == "boolean" then M.monsters = cfg.monsters end
 end
 
 local function save_config()
-    pcall(json.dump_file, CONFIG, { enabled = M.on })
+    pcall(json.dump_file, CONFIG, { enabled = M.on, monsters = M.monsters })
 end
 
 load_config()
+field.on = M.on and M.monsters
 
 ---------------------------------------------------------------------------------------------
 -- The world map's menu row
@@ -142,6 +156,7 @@ end
 -- puts every change back (turning travel off, or scripts being reset: a new copy of this file
 -- would otherwise take the changed values for the originals)
 local function restore_all()
+    field.on = false
     restore_row()
     pcall(travel.restore_all)
 end
@@ -163,14 +178,23 @@ re.on_frame(function()
 end)
 
 ---------------------------------------------------------------------------------------------
--- Setting in the REFramework menu
+-- Settings in the REFramework menu
 
 local function set_on(on)
     if M.on == on then return end
     M.on = on
+    field.on = M.on and M.monsters
     dirty = true
     save_config()
     L("map travel: %s", on and "on" or "off")
+end
+
+local function set_monsters(on)
+    if M.monsters == on then return end
+    M.monsters = on
+    field.on = M.on and M.monsters
+    save_config()
+    L("monsters in the regions: %s", on and "on" or "off")
 end
 
 local function draw()
@@ -179,8 +203,15 @@ local function draw()
     imgui.indent(em() * 1.8)
     para("Open the world map anywhere, the Grand Hub included, and pick a region and camp to travel there, as in the full game. Only the regions that work in the beta are on the map: Oilwell Basin, the beta's new region, the Grand Hub and the Training Area. The other regions are missing from the beta or crash it.", C.muted)
     if M.on and travel.status then para(travel.status, C.muted) end
+    if M.on then
+        imgui.spacing()
+        changed, v = imgui.checkbox("Large monsters in the regions##maptravel_monsters", M.monsters)
+        if changed then set_monsters(v) end
+        para("The regions are empty outside a quest. This adds the monsters of the beta's two quests: the Araketa pack in the beta's new region, and Teostra, which comes and goes, in Oilwell Basin. After a hunt the pack comes back in about half an hour, as long as you are alone in the region. To start the beta's quest for Teostra or the pack's leader, attack it until the quest begins, or pick it on the map or in the region's overview. A change shows the next time you arrive in a region.", C.muted)
+    end
     imgui.unindent(em() * 1.8)
     if M.err then para("Error: " .. M.err, C.err) end
+    if field.err then para("Error: " .. field.err, C.err) end
     imgui.spacing()
     if imgui.tree_node("Log##MapTravelOBTLog") then
         for _, line in ipairs(M.log) do para(line, C.muted) end
@@ -200,4 +231,4 @@ re.on_draw_ui(function()
 end)
 
 -- console access for testing
-_G.MapTravelOBT = { state = M, travel = travel }
+_G.MapTravelOBT = { state = M, travel = travel, field = field }
